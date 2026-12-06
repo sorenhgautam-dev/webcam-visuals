@@ -19,6 +19,14 @@ export interface RawFace {
   matrix: Float32Array | null;
 }
 
+export interface RawPose {
+  /** 33 body landmarks as x, y, z, visibility quadruples. */
+  landmarks: Float32Array;
+}
+
+/** The body model only runs while the tracking view is open. */
+export type PoseStatus = 'off' | 'loading' | 'on' | 'error';
+
 export interface VisionPacket {
   frameId: number;
   /** When the frame was captured on the main thread. */
@@ -29,6 +37,10 @@ export interface VisionPacket {
   height: number;
   hands: RawHand[];
   face: RawFace | null;
+  /** True when the body model ran on this frame (it runs on every other frame while enabled). */
+  poseRan: boolean;
+  /** The body, when poseRan and a person was found. */
+  pose: RawPose | null;
 }
 
 export interface VisionAssets {
@@ -36,6 +48,7 @@ export interface VisionAssets {
   wasmBinaryPath: string;
   handModelPath: string;
   faceModelPath: string;
+  poseModelPath: string;
 }
 
 export type Delegate = 'GPU' | 'CPU';
@@ -43,10 +56,12 @@ export type Delegate = 'GPU' | 'CPU';
 export type WorkerIn =
   | { type: 'init'; assets: VisionAssets; preferGpu: boolean }
   | { type: 'frame'; frameId: number; captureTime: number; bitmap: ImageBitmap }
+  | { type: 'pose'; enabled: boolean }
   | { type: 'dispose' };
 
 export type WorkerOut =
   | { type: 'ready'; delegate: Delegate }
   | { type: 'result'; packet: VisionPacket }
   | { type: 'skipped'; frameId: number }
+  | { type: 'pose-status'; status: PoseStatus; message?: string }
   | { type: 'error'; message: string; fatal: boolean };

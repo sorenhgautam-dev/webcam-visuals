@@ -42,7 +42,7 @@ to you, not a filter on your video.
 | P1 | Adaptive resolution and quality, aware of tracking load; 60 fps cap on high-refresh screens | Yes | Unit tests; Brave on the M1 Pro's own 120 Hz Retina display (pixel ratio 2): before, tracking fell to ~4.5 results/s at ~200 ms; after, rendering holds 60 fps at pixel ratio 0.85–1 and tracking 15–20 results/s at 45–60 ms |
 | T7 | Hand calibration: right-hand label, pinch range, comfortable reach | Yes | Unit tests (flow, thresholds, reach mapping, storage); Brave: step 1 completed with an injected synthetic hand. Not yet with a real hand |
 | U1 | Intro, HUD with live values only, help, calibration, debug, hide UI, keyboard control | Yes | Brave screenshots at 1440×900 and 390×844; no horizontal overflow |
-| U2 | Tracking view: mirrored camera, coloured hand skeleton, face overlay, live checklist of every signal and gesture | Yes | Brave at 1728×1000 (pixel ratio 2) and 390×844 with the synthetic camera plus an injected synthetic hand: skeleton, labels, pinch event and checklist render. Not yet with a real person |
+| U2 | Tracking view: mirrored camera, body skeleton, coloured hand skeleton, face overlay, live checklist of every signal and gesture | Yes | Brave at 1728×1000 (pixel ratio 2) and 390×844 with the synthetic camera plus injected synthetic hand and body landmarks: skeletons, labels, pinch event and checklist render. Production build: the body model is fetched only when the view opens, tracking holds 18 results/s at 31 ms with it on, all requests same-origin. Not yet with a real person |
 
 ## Manual checks still needed (need a real person in front of a camera)
 

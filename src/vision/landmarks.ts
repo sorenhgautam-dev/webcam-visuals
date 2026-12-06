@@ -23,6 +23,24 @@ export const HAND_CONNECTIONS: ReadonlyArray<readonly [number, number]> = [
   [13, 17], [17, 18], [18, 19], [19, 20], [0, 17],
 ];
 
+// Body (pose) landmarks, named from the subject's point of view.
+export const POSE = {
+  NOSE: 0,
+  LEFT_SHOULDER: 11,
+  RIGHT_SHOULDER: 12,
+  LEFT_HIP: 23,
+  RIGHT_HIP: 24,
+} as const;
+
+export const POSE_LANDMARK_COUNT = 33;
+
+/** Limb connections, grouped by the subject's side (the torso centre line is drawn separately). */
+export const POSE_LIMBS: { left: ReadonlyArray<readonly [number, number]>; right: ReadonlyArray<readonly [number, number]>; across: ReadonlyArray<readonly [number, number]> } = {
+  left: [[11, 13], [13, 15], [15, 19], [11, 23], [23, 25], [25, 27], [27, 29], [29, 31]],
+  right: [[12, 14], [14, 16], [16, 20], [12, 24], [24, 26], [26, 28], [28, 30], [30, 32]],
+  across: [[11, 12], [23, 24]],
+};
+
 // Face mesh indices, named from the subject's point of view. In the raw
 // (unmirrored) camera image the subject's right eye appears on the left.
 export const FACE = {

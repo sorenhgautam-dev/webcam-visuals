@@ -1,6 +1,6 @@
 import wasmBinaryUrl from '@mediapipe/tasks-vision/vision_wasm_module_internal.wasm?url';
 import wasmLoaderUrl from '@mediapipe/tasks-vision/vision_wasm_module_internal.js?url';
-import type { Delegate, VisionAssets, VisionPacket, WorkerIn, WorkerOut } from './types';
+import type { Delegate, PoseStatus, VisionAssets, VisionPacket, WorkerIn, WorkerOut } from './types';
 
 // Main-thread side of the vision pipeline. Owns the worker, enforces the
 // latest-frame policy (at most one frame in flight; newer frames simply wait
@@ -30,6 +30,10 @@ export class VisionClient {
   status: VisionStatus = 'idle';
   delegate: Delegate | null = null;
   error: string | null = null;
+  /** Body model state; it only loads and runs while requested (the tracking view). */
+  poseStatus: PoseStatus = 'off';
+  poseError: string | null = null;
+  private poseWanted = false;
   readonly stats: VisionStats = { sent: 0, received: 0, dropped: 0, lost: 0, inferenceMs: 0, latencyMs: 0, rate: 0 };
   onResult: ((packet: VisionPacket, receivedAt: number) => void) | null = null;
   onStatus: ((status: VisionStatus) => void) | null = null;
@@ -50,6 +54,7 @@ export class VisionClient {
       wasmBinaryPath: absolute(wasmBinaryUrl),
       handModelPath: absolute(`${base}models/hand_landmarker.task`),
       faceModelPath: absolute(`${base}models/face_landmarker.task`),
+      poseModelPath: absolute(`${base}models/pose_landmarker_lite.task`),
     };
     return new Promise<Delegate>((resolve, reject) => {
       worker.onmessage = (e: MessageEvent<WorkerOut>) => {
@@ -58,7 +63,13 @@ export class VisionClient {
           case 'ready':
             this.delegate = msg.delegate;
             this.setStatus('ready');
+            if (this.poseWanted) worker.postMessage({ type: 'pose', enabled: true } satisfies WorkerIn);
             resolve(msg.delegate);
+            break;
+          case 'pose-status':
+            this.poseStatus = msg.status;
+            this.poseError = msg.message ?? null;
+            if (msg.status === 'error') console.warn('[vision] body model failed to load:', msg.message);
             break;
           case 'result':
             this.handleResult(msg.packet);
@@ -87,6 +98,12 @@ export class VisionClient {
       };
       worker.postMessage({ type: 'init', assets, preferGpu } satisfies WorkerIn);
     });
+  }
+
+  /** Turn the body model on or off. It loads on first use (about 6 MB, served locally). */
+  setPose(enabled: boolean): void {
+    this.poseWanted = enabled;
+    if (this.worker && this.status === 'ready') this.worker.postMessage({ type: 'pose', enabled } satisfies WorkerIn);
   }
 
   /** True when a frame can be submitted right now. */
@@ -163,6 +180,7 @@ export class VisionClient {
     this.worker = null;
     this.inFlight = false;
     this.delegate = null;
+    this.poseStatus = 'off';
     this.setStatus('idle');
   }
 }

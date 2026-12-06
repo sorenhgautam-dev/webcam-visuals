@@ -85,7 +85,7 @@ export class Hud {
         ].flatMap(([k, v]) => [h('dt', {}, k!), h('dd', {}, v!)]),
       ),
       h('h2', {}, 'Keys'),
-      h('p', { class: 'help__keys' }, 'T tracking view · K calibrate hands · C calibrate gaze · Space shockwave · M metal · D disintegrate · N night · G debug · Q quality · S sound · V camera · R reset · H hide UI · ? help'),
+      h('p', { class: 'help__keys' }, 'T tracking view (B body skeleton, K calibrate hands) · C calibrate gaze · Space shockwave · M metal · D disintegrate · N night · G debug · Q quality · S sound · V camera · R reset · H hide UI · ? help'),
     );
 
     this.el = h(

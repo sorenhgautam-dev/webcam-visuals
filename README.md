@@ -23,8 +23,8 @@ npm run dev        # http://localhost:5173
 The camera only works on `localhost` or HTTPS. Click **Enable camera**, or **Use mouse instead**.
 Append `?webgl` to the URL to force the WebGL2 fallback.
 
-**First time with the camera:** press `T` for the tracking view. It shows your mirrored camera with the
-tracked hands and face drawn over it, and a live checklist of every gesture: what is detected right now, what
+**First time with the camera:** press `T` for the tracking view. It shows your mirrored camera with your
+tracked body, hands and face drawn over it (`B` turns the body skeleton off), and a live checklist of every gesture: what is detected right now, what
 has fired and what hasn't. Press `K` there to calibrate your hands (about 15 seconds): it learns which hand
 is your right, your pinch range and the area you can comfortably reach.
 

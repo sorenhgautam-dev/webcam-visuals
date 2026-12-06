@@ -38,18 +38,23 @@ result. Only one camera frame is in flight at a time; frames that arrive meanwhi
    delegate gets its own `OffscreenCanvas` and falls back to CPU if that fails. Handedness labels assume a mirrored
    image, so raw frames swap them (`config.hands.swapLabels`).
 6. **Models and WASM are served from this project.** No CDN at runtime (SPEC acceptance 6).
-7. **Gestures derived from landmarks, not GestureRecognizer.** That is one model fewer, and pinch, push and roll
+7. **The body skeleton is for the tracking view only.** No gesture uses it, so the pose model (lite) loads the
+   first time the view opens and runs only while it is open, on every other frame. Running it on every frame cut
+   tracking from ~14 to ~10 results/s (hands-on); every other frame keeps 14–18. `B` turns it off. MediaPipe
+   clears its global `ModuleFactory` after creating each model, and a module worker's cached `import()` never
+   restores it, so the worker restores it from the loader's export before creating another model.
+8. **Gestures derived from landmarks, not GestureRecognizer.** That is one model fewer, and pinch, push and roll
    need continuous values anyway.
-8. **Signal conditioning.** One Euro filters on every continuous signal. Hand-position `beta` is large (0.8 per
+9. **Signal conditioning.** One Euro filters on every continuous signal. Hand-position `beta` is large (0.8 per
    screen-width per second): with the original 0.04, the filtered distance lagged a real clap by about 330 ms. Fast
    events (claps) use unfiltered palm positions. Tracking loss holds for 160 ms, then fades confidence over 350 ms.
-9. **Audio: AudioWorklet modal synthesis plus a small Web Audio graph.** Struck-metal events come from damped
+10. **Audio: AudioWorklet modal synthesis plus a small Web Audio graph.** Struck-metal events come from damped
    resonators with inharmonic partials. A synthetic impulse response gives the room. No samples, no Tone.js.
-10. **Adaptive quality.** It watches the real frame interval. Sustained slow frames lower the render scale, then
+11. **Adaptive quality.** It watches the real frame interval. Sustained slow frames lower the render scale, then
     the tier (raymarch steps, particle count, bloom). Sustained headroom climbs back, but not above the scale that
     proved too slow.
-11. **No cross-origin isolation.** Nothing needs `SharedArrayBuffer`.
-12. **Rendering leaves GPU headroom for tracking.** MediaPipe's GPU delegate shares the GPU with the renderer, and
+12. **No cross-origin isolation.** Nothing needs `SharedArrayBuffer`.
+13. **Rendering leaves GPU headroom for tracking.** MediaPipe's GPU delegate shares the GPU with the renderer, and
     even its CPU delegate uploads frames through WebGL. On the M1 Pro's own display (Retina, 120 Hz) the first
     build rendered at pixel ratio 2 on every 8.3 ms frame: up to 8× the work it had been tested with. Rendering
     stayed near 60 fps, but tracking fell to ~4.5 results/s at ~200 ms (hands-on, both delegates). Three fixes:

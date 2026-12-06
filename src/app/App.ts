@@ -52,6 +52,11 @@ export class App {
   private readonly calibration = new Calibration();
   private readonly tracking: TrackingView;
   private handCal: HandCalibrator | null = null;
+  /** Latest body landmarks (tracking view only) and when they arrived. */
+  private poseLandmarks: Float32Array | null = null;
+  private poseAt = 0;
+  /** Body skeleton toggle in the tracking view (B). */
+  private bodyEnabled = true;
   private mode: Mode = 'intro';
   private pending: VisionPacket | null = null;
   private lastPacketAt = 0;
@@ -96,6 +101,7 @@ export class App {
       resetHands: () => this.setHandCalibration(null),
       skipStep: () => this.handCal?.skip(),
       cancelCalibration: () => this.endHandCalibration(),
+      toggleBody: () => this.toggleBody(),
     });
     this.hud.el.hidden = true;
     root.append(this.canvas, this.ui);
@@ -241,7 +247,17 @@ export class App {
     const open = force ?? !this.tracking.visible;
     if (!open) this.endHandCalibration();
     this.tracking.toggle(open);
+    // The body skeleton is for this view only: its model runs only while it is open.
+    this.vision.setPose(open && this.bodyEnabled);
+    if (!open) this.poseLandmarks = null;
     if (open) this.flags.openedTracking = true;
+  }
+
+  private toggleBody(): void {
+    this.bodyEnabled = !this.bodyEnabled;
+    this.tracking.setBodyEnabled(this.bodyEnabled);
+    this.vision.setPose(this.tracking.visible && this.bodyEnabled);
+    if (!this.bodyEnabled) this.poseLandmarks = null;
   }
 
   private startHandCalibration(): void {
@@ -324,6 +340,9 @@ export class App {
       r: () => this.reset(),
       h: () => this.toggleUi(),
       t: () => this.toggleTracking(),
+      b: () => {
+        if (this.tracking.visible) this.toggleBody();
+      },
       k: () => this.startHandCalibration(),
       '?': () => this.hud.toggleHelp(),
     };
@@ -392,6 +411,12 @@ export class App {
       this.face.update(packet.face, t, aspect, this.faceEvents);
       this.two.update(this.hands.left.state, this.hands.right.state, t, this.twoEvents);
       this.gaze.update(this.face.state.features, this.face.state.confidence, this.face.blink.bothClosed, t);
+      if (packet.poseRan) {
+        this.poseLandmarks = packet.pose?.landmarks ?? null;
+        this.poseAt = now;
+      } else if (now - this.poseAt > 500) {
+        this.poseLandmarks = null;
+      }
       if (this.handCal) {
         this.handCal.update(packet.hands, t, aspect);
         if (this.handCal.step === 'done' && this.handCal.result && this.hands.calibration !== this.handCal.result) {
@@ -469,6 +494,7 @@ export class App {
       this.tracking.draw(
         {
           video: live ? this.camera.video : null,
+          body: live && this.vision.poseStatus === 'on' ? this.poseLandmarks : null,
           hands: live
             ? [this.hands.left.state, this.hands.right.state]
                 .filter((s) => s.present)
@@ -559,6 +585,18 @@ export class App {
     const faceOn = live && F.present;
     const blink = config.blink;
     const hc = this.hands.calibration;
+    const bodyRow = (): TrackingRow => {
+      const ps = this.vision.poseStatus;
+      if (!live) return val('body', 'Body', '—', 'off');
+      if (!this.bodyEnabled) return val('body', 'Body', 'off · press B (gestures get full tracking speed)', 'off');
+      if (ps === 'loading' || ps === 'off') return val('body', 'Body', 'loading body model…', 'warn');
+      if (ps === 'error') return val('body', 'Body', `unavailable: ${this.vision.poseError ?? 'model failed to load'}`, 'bad');
+      const B = this.poseLandmarks;
+      if (!B) return val('body', 'Body', 'not in view', 'off');
+      let n = 0;
+      for (let i = 0; i < 33; i++) if ((B[i * 4 + 3] ?? 0) > 0.5) n++;
+      return val('body', 'Body', `${n} of 33 points visible`, n >= 8 ? 'ok' : 'warn', { value: n, min: 0, max: 33 });
+    };
     return [
       {
         title: 'System',
@@ -566,6 +604,7 @@ export class App {
           val('camera', 'Camera', live ? `${cam.width}×${cam.height} · ${Math.round(cam.fps)} fps` : cam.status, camState),
           val('vision', 'Tracking speed', v.received ? `${this.vision.delegate ?? '—'} · ${v.rate.toFixed(0)} updates/s · ${v.inferenceMs.toFixed(0)} ms` : this.vision.status, trackState),
           val('delay', 'Delay', v.received ? `${v.latencyMs.toFixed(0)} ms camera → result` : '—', delayState),
+          bodyRow(),
         ],
       },
       {

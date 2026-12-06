@@ -1,5 +1,5 @@
 import { CALIBRATION_STEPS, type CalibrationPrompt, type ReachBox } from '../input/handCalibration';
-import { FACE } from '../vision/landmarks';
+import { FACE, POSE, POSE_LIMBS } from '../vision/landmarks';
 import { h } from './dom';
 
 // Full-screen tracking view: your mirrored camera with the tracked skeleton
@@ -46,6 +46,8 @@ export interface TrackingFace {
 
 export interface TrackingFrame {
   video: HTMLVideoElement | null;
+  /** 33 body landmarks as raw image-space (x, y, z, visibility), unmirrored. */
+  body: Float32Array | null;
   hands: TrackingHand[];
   face: TrackingFace | null;
   reach: ReachBox | null;
@@ -59,6 +61,7 @@ export interface TrackingHandlers {
   resetHands: () => void;
   skipStep: () => void;
   cancelCalibration: () => void;
+  toggleBody: () => void;
 }
 
 const FINGERS: readonly { color: string; chain: readonly number[] }[] = [
@@ -102,6 +105,7 @@ export class TrackingView {
   private readonly calibSkip: HTMLButtonElement;
   private readonly calibCancel: HTMLButtonElement;
   private readonly empty: HTMLElement;
+  private readonly bodyBtn: HTMLButtonElement;
   private readonly events = new Map<string, EventRecord>();
   private lastPanel = 0;
   private lastCalibKey = '';
@@ -129,6 +133,12 @@ export class TrackingView {
     );
 
     this.groupsEl = h('div', { class: 'track__groups' });
+    this.bodyBtn = h(
+      'button',
+      { class: 'ctl', type: 'button', onclick: handlers.toggleBody, 'aria-pressed': 'true', title: 'Body skeleton on or off (B). Off gives hand and face tracking full speed.' },
+      'Body: on',
+      h('kbd', {}, 'B'),
+    );
     const header = h(
       'header',
       { class: 'track__header' },
@@ -138,6 +148,7 @@ export class TrackingView {
         { class: 'track__actions' },
         h('button', { class: 'ctl', type: 'button', onclick: handlers.calibrateHands, title: 'Calibrate hands (K)' }, 'Calibrate hands', h('kbd', {}, 'K')),
         h('button', { class: 'ctl', type: 'button', onclick: handlers.calibrateGaze, title: 'Calibrate gaze (C)' }, 'Calibrate gaze', h('kbd', {}, 'C')),
+        this.bodyBtn,
         h('button', { class: 'ctl', type: 'button', onclick: handlers.resetHands, title: 'Forget your hand calibration' }, 'Reset hands'),
         h('button', { class: 'ctl', type: 'button', onclick: handlers.close, title: 'Close (T)' }, 'Close', h('kbd', {}, 'T')),
       ),
@@ -156,6 +167,11 @@ export class TrackingView {
 
   toggle(force?: boolean): void {
     this.el.hidden = force === undefined ? !this.el.hidden : !force;
+  }
+
+  setBodyEnabled(on: boolean): void {
+    this.bodyBtn.firstChild!.textContent = on ? 'Body: on' : 'Body: off';
+    this.bodyBtn.setAttribute('aria-pressed', String(on));
   }
 
   /** Record a gesture event: its row lights up and a caption shows over the camera. */
@@ -261,8 +277,57 @@ export class TrackingView {
       ctx.restore();
     }
 
+    if (frame.body) this.drawBody(ctx, frame.body, X, Y, unit);
     if (frame.face) this.drawFace(ctx, frame.face, X, Y, unit);
     for (const hand of frame.hands) this.drawHand(ctx, hand, X, Y, unit);
+  }
+
+  private drawBody(ctx: CanvasRenderingContext2D, B: Float32Array, X: (u: number) => number, Y: (v: number) => number, unit: number): void {
+    const seen = (i: number): boolean => (B[i * 4 + 3] ?? 0) > 0.5;
+    const px = (i: number): number => X(1 - B[i * 4]!);
+    const py = (i: number): number => Y(B[i * 4 + 1]!);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const limbs = (pairs: ReadonlyArray<readonly [number, number]>, color: string): void => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 5 * unit;
+      ctx.beginPath();
+      for (const [a, b] of pairs) {
+        if (!seen(a) || !seen(b)) continue;
+        ctx.moveTo(px(a), py(a));
+        ctx.lineTo(px(b), py(b));
+      }
+      ctx.stroke();
+    };
+    // Your left side warm, your right side green, the centre line red.
+    limbs(POSE_LIMBS.left, 'rgba(255,193,69,0.9)');
+    limbs(POSE_LIMBS.right, 'rgba(61,220,151,0.9)');
+    limbs(POSE_LIMBS.across, 'rgba(255,140,66,0.9)');
+    const mid = (a: number, b: number): [number, number] | null => (seen(a) && seen(b) ? [(px(a) + px(b)) / 2, (py(a) + py(b)) / 2] : null);
+    const shoulders = mid(POSE.LEFT_SHOULDER, POSE.RIGHT_SHOULDER);
+    const hips = mid(POSE.LEFT_HIP, POSE.RIGHT_HIP);
+    ctx.strokeStyle = 'rgba(255,93,115,0.9)';
+    ctx.lineWidth = 5 * unit;
+    ctx.beginPath();
+    if (shoulders && seen(POSE.NOSE)) {
+      ctx.moveTo(px(POSE.NOSE), py(POSE.NOSE));
+      ctx.lineTo(shoulders[0], shoulders[1]);
+    }
+    if (shoulders && hips) {
+      ctx.moveTo(shoulders[0], shoulders[1]);
+      ctx.lineTo(hips[0], hips[1]);
+    }
+    ctx.stroke();
+    // Joints (skip the face points; the face mesh covers those).
+    for (let i = 11; i < 33; i++) {
+      if (!seen(i)) continue;
+      ctx.fillStyle = i % 2 === 1 ? '#ffc145' : '#3ddc97';
+      ctx.beginPath();
+      ctx.arc(px(i), py(i), 4.5 * unit, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   private drawFace(ctx: CanvasRenderingContext2D, f: TrackingFace, X: (u: number) => number, Y: (v: number) => number, unit: number): void {
