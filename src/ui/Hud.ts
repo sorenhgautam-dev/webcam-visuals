@@ -27,6 +27,7 @@ export interface HudHandlers {
   camera: () => void;
   hide: () => void;
   help: () => void;
+  tracking: () => void;
 }
 
 const dot = (conf: number | null): string => (conf === null ? 'off' : conf > 0.6 ? 'on' : conf > 0.05 ? 'weak' : 'off');
@@ -84,7 +85,7 @@ export class Hud {
         ].flatMap(([k, v]) => [h('dt', {}, k!), h('dd', {}, v!)]),
       ),
       h('h2', {}, 'Keys'),
-      h('p', { class: 'help__keys' }, 'Space shockwave · M metal · D disintegrate · N night · C calibrate · G debug · Q quality · S sound · V camera · R reset · H hide UI · ? help'),
+      h('p', { class: 'help__keys' }, 'T tracking view · K calibrate hands · C calibrate gaze · Space shockwave · M metal · D disintegrate · N night · G debug · Q quality · S sound · V camera · R reset · H hide UI · ? help'),
     );
 
     this.el = h(
@@ -96,7 +97,8 @@ export class Hud {
         'nav',
         { class: 'hud__controls', 'aria-label': 'Controls' },
         this.buttons.sound,
-        btn('Calibrate', 'C', handlers.calibrate),
+        btn('Tracking', 'T', handlers.tracking),
+        btn('Calibrate gaze', 'C', handlers.calibrate),
         btn('Debug', 'G', handlers.debug),
         this.buttons.quality,
         btn('Reset', 'R', handlers.reset),

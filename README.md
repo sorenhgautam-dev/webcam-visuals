@@ -23,6 +23,11 @@ npm run dev        # http://localhost:5173
 The camera only works on `localhost` or HTTPS. Click **Enable camera**, or **Use mouse instead**.
 Append `?webgl` to the URL to force the WebGL2 fallback.
 
+**First time with the camera:** press `T` for the tracking view. It shows your mirrored camera with the
+tracked hands and face drawn over it, and a live checklist of every gesture: what is detected right now, what
+has fired and what hasn't. Press `K` there to calibrate your hands (about 15 seconds): it learns which hand
+is your right, your pinch range and the area you can comfortably reach.
+
 ## Controls
 
 | Input | Effect |
@@ -40,8 +45,9 @@ Append `?webgl` to the URL to force the WebGL2 fallback.
 | Turn, nod, tilt your head | Rotates the reflections, raises it, rolls it |
 | Mouse | Move to attract, drag to grab, wheel to expand, double-click for a shockwave |
 
-Keys: `Space` shockwave · `M` metal · `D` disintegrate · `N` night · `C` calibrate gaze · `G` debug ·
-`Q` quality · `S` sound · `V` camera · `R` reset · `H` hide UI · `?` help.
+Keys: `T` tracking view · `K` calibrate hands · `C` calibrate gaze · `Space` shockwave · `M` metal ·
+`D` disintegrate · `N` night · `G` debug · `Q` quality · `S` sound · `V` camera · `R` reset · `H` hide UI ·
+`?` help.
 
 ## Commands
 
@@ -75,8 +81,8 @@ Tunables (thresholds, filter settings, sizes) are in `src/app/config.ts`.
 ## Privacy
 
 Camera frames go from the camera to a Web Worker in this tab and nowhere else. The models and WASM are served
-from this project, not from a CDN. Gaze calibration is stored in this browser's `localStorage` and can be
-cleared from the calibration screen. Sound is off until you turn it on.
+from this project, not from a CDN. Hand and gaze calibration are stored in this browser's `localStorage` and
+can be cleared from the tracking view and the gaze calibration screen. Sound is off until you turn it on.
 
 ## Known limitations
 

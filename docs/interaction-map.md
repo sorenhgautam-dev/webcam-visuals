@@ -38,6 +38,11 @@ forces, surface displacement, fluid, particles, audio and UI.
 
 ## Conditioning
 
+- Hand calibration (tracking view, `K`) replaces three defaults with measured values: which MediaPipe
+  handedness label means your right hand, the pinch thresholds (22% and 40% of the way from your pinched to your
+  open thumb–index distance) and the reach box (your comfortable sweep, stretched to the whole screen). Speeds
+  and clap distances stay in camera units, so their thresholds keep their physical meaning.
+
 - Hands: confidence ramps in over 0.2 s; held 160 ms after loss, then faded over 350 ms; filters reset after
   600 ms away; a grab always releases on loss.
 - Gaze holds its last estimate through blinks and loses confidence with closed eyes.

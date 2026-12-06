@@ -1,6 +1,7 @@
 import { Vector3 } from 'three';
 import { config } from '../app/config';
 import { clamp, screenToWorld, wrapAngle, type ViewExtent } from '../interaction/coords';
+import { applyReach, type HandCalibration, type ReachBox } from './handCalibration';
 import { HAND, HAND_LANDMARK_COUNT } from '../vision/landmarks';
 import type { RawHand } from '../vision/types';
 import { OneEuroFilter } from './OneEuroFilter';
@@ -50,6 +51,16 @@ export interface HandState {
 
 const cfg = config.hands;
 
+/** Per-user values from hand calibration (defaults from config until calibrated). */
+export interface HandTuning {
+  pinchEnter: number;
+  pinchExit: number;
+  /** Comfortable reach box, stretched to the full screen. Null = the whole camera frame. */
+  reach: ReachBox | null;
+}
+
+export const defaultTuning = (): HandTuning => ({ pinchEnter: cfg.pinchEnter, pinchExit: cfg.pinchExit, reach: null });
+
 function createState(side: Side): HandState {
   return {
     side,
@@ -92,7 +103,10 @@ export class HandSlot {
   private flickReadyAt = 0;
   private lastIngest = -Infinity;
 
-  constructor(side: Side) {
+  constructor(
+    side: Side,
+    private readonly tuning: HandTuning = defaultTuning(),
+  ) {
     this.state = createState(side);
   }
 
@@ -143,20 +157,30 @@ export class HandSlot {
     s.depth = scale / this.baselineScale - 1;
     s.depthVelocity = this.fScale.velocity / this.baselineScale;
 
-    s.u = this.fu.filter(pu, tSec);
-    s.v = this.fv.filter(pv, tSec);
+    // The calibrated reach box stretches your comfortable reach over the whole
+    // screen. rawWorld (clap detection) and velocities stay in camera units, so
+    // speed thresholds keep their physical meaning.
+    const reach = this.tuning.reach;
+    const mapped = applyReach(pu, pv, reach);
+    s.u = this.fu.filter(mapped.u, tSec);
+    s.v = this.fv.filter(mapped.v, tSec);
     const z = clamp(s.depth * 1.8, -1.2, 1.8);
     screenToWorld(s.u, s.v, z, view, s.world);
     screenToWorld(pu, pv, z, view, s.rawWorld);
-    s.velocity.set(this.fu.velocity * 2 * view.halfWidth, -this.fv.velocity * 2 * view.halfHeight, s.depthVelocity * 1.8);
+    const su = reach ? reach.u1 - reach.u0 : 1;
+    const sv = reach ? reach.v1 - reach.v0 : 1;
+    s.velocity.set(this.fu.velocity * su * 2 * view.halfWidth, -this.fv.velocity * sv * 2 * view.halfHeight, s.depthVelocity * 1.8);
     s.speed = s.velocity.length();
 
     const pinchRaw = dist(HAND.THUMB_TIP, HAND.INDEX_TIP) / scale;
     s.pinch = this.fPinch.filter(pinchRaw, tSec);
     s.pinchVelocity = this.fPinch.velocity;
-    const midU = 1 - ((L[HAND.THUMB_TIP * 3] ?? 0) + (L[HAND.INDEX_TIP * 3] ?? 0)) / 2;
-    const midV = ((L[HAND.THUMB_TIP * 3 + 1] ?? 0) + (L[HAND.INDEX_TIP * 3 + 1] ?? 0)) / 2;
-    screenToWorld(midU, midV, z, view, s.pinchWorld);
+    const mid = applyReach(
+      1 - ((L[HAND.THUMB_TIP * 3] ?? 0) + (L[HAND.INDEX_TIP * 3] ?? 0)) / 2,
+      ((L[HAND.THUMB_TIP * 3 + 1] ?? 0) + (L[HAND.INDEX_TIP * 3 + 1] ?? 0)) / 2,
+      reach,
+    );
+    screenToWorld(mid.u, mid.v, z, view, s.pinchWorld);
 
     const rawRoll = Math.atan2(my(HAND.PINKY_MCP) - my(HAND.INDEX_MCP), mx(HAND.PINKY_MCP) - mx(HAND.INDEX_MCP));
     if (this.prevRawRoll !== null) this.unwrappedRoll += wrapAngle(rawRoll - this.prevRawRoll);
@@ -166,9 +190,9 @@ export class HandSlot {
     s.rollVelocity = this.fRoll.velocity;
 
     const tips = [HAND.INDEX_TIP, HAND.MIDDLE_TIP, HAND.RING_TIP, HAND.PINKY_TIP];
-    let reach = 0;
-    for (const tip of tips) reach += dist(tip, HAND.WRIST) / scale;
-    s.openness = clamp((reach / tips.length - 1.2) / 0.8, 0, 1);
+    let tipReach = 0;
+    for (const tip of tips) tipReach += dist(tip, HAND.WRIST) / scale;
+    s.openness = clamp((tipReach / tips.length - 1.2) / 0.8, 0, 1);
 
     this.peakConfidence = clamp(raw.score, 0, 1);
     this.updateConfidence(t);
@@ -204,11 +228,11 @@ export class HandSlot {
 
   private detectEvents(t: number, out: HandEvent[]): void {
     const s = this.state;
-    if (!s.pinching && s.pinch < cfg.pinchEnter) {
+    if (!s.pinching && s.pinch < this.tuning.pinchEnter) {
       s.pinching = true;
       const fast = s.pinchVelocity < cfg.fastPinchVelocity;
       out.push({ type: 'pinch-start', side: s.side, fast, strength: clamp(-s.pinchVelocity / 4, 0.2, 1) });
-    } else if (s.pinching && s.pinch > cfg.pinchExit) {
+    } else if (s.pinching && s.pinch > this.tuning.pinchExit) {
       s.pinching = false;
       out.push({ type: 'pinch-end', side: s.side });
     }
@@ -237,15 +261,15 @@ function palmU(raw: RawHand): number {
 /**
  * Assigns detections to the user's left and right hand. MediaPipe labels
  * handedness assuming a mirrored (selfie) image; we feed raw frames, so its
- * "Left" is the user's right hand. If both detections claim the same side,
- * screen position decides.
+ * "Left" is the user's right hand (unless hand calibration found otherwise).
+ * If both detections claim the same side, screen position decides.
  */
-export function assignHands(raws: readonly RawHand[]): { left?: RawHand; right?: RawHand } {
+export function assignHands(raws: readonly RawHand[], swapLabels = cfg.swapLabels): { left?: RawHand; right?: RawHand } {
   const out: { left?: RawHand; right?: RawHand } = {};
   const sorted = [...raws].sort((a, b) => b.score - a.score).slice(0, 2);
   const [a, b] = sorted;
   if (!a) return out;
-  const sideOf = (r: RawHand): Side => ((r.label === 'Left') === cfg.swapLabels ? 'right' : 'left');
+  const sideOf = (r: RawHand): Side => ((r.label === 'Left') === swapLabels ? 'right' : 'left');
   if (!b) {
     out[sideOf(a)] = a;
     return out;
@@ -262,13 +286,26 @@ export function assignHands(raws: readonly RawHand[]): { left?: RawHand; right?:
 }
 
 export class HandTracker {
-  readonly left = new HandSlot('left');
-  readonly right = new HandSlot('right');
+  /** Shared by both hands; replaced in place when calibration changes. */
+  readonly tuning: HandTuning = defaultTuning();
+  readonly left = new HandSlot('left', this.tuning);
+  readonly right = new HandSlot('right', this.tuning);
+  private swapLabels = cfg.swapLabels;
+  calibration: HandCalibration | null = null;
 
   constructor(private readonly view: () => ViewExtent) {}
 
+  /** Apply a hand calibration, or null to go back to the defaults in config. */
+  setCalibration(c: HandCalibration | null): void {
+    this.calibration = c;
+    this.swapLabels = c ? c.swapLabels : cfg.swapLabels;
+    this.tuning.pinchEnter = c ? c.pinchEnter : cfg.pinchEnter;
+    this.tuning.pinchExit = c ? c.pinchExit : cfg.pinchExit;
+    this.tuning.reach = c ? c.reach : null;
+  }
+
   update(raws: readonly RawHand[], t: number, aspect: number, out: HandEvent[]): void {
-    const { left, right } = assignHands(raws);
+    const { left, right } = assignHands(raws, this.swapLabels);
     const view = this.view();
     if (left) this.left.ingest(left, t, aspect, view, out);
     else this.left.decay(t, out);

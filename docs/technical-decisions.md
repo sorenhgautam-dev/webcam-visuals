@@ -49,6 +49,14 @@ result. Only one camera frame is in flight at a time; frames that arrive meanwhi
     the tier (raymarch steps, particle count, bloom). Sustained headroom climbs back, but not above the scale that
     proved too slow.
 11. **No cross-origin isolation.** Nothing needs `SharedArrayBuffer`.
+12. **Rendering leaves GPU headroom for tracking.** MediaPipe's GPU delegate shares the GPU with the renderer, and
+    even its CPU delegate uploads frames through WebGL. On the M1 Pro's own display (Retina, 120 Hz) the first
+    build rendered at pixel ratio 2 on every 8.3 ms frame: up to 8× the work it had been tested with. Rendering
+    stayed near 60 fps, but tracking fell to ~4.5 results/s at ~200 ms (hands-on, both delegates). Three fixes:
+    the pixel ratio is capped at 1 (0.85 and 0.7 on lower tiers); rendering is capped near 60 fps on
+    high-refresh screens (`FramePacer`); and adaptive quality also steps down when tracking inference exceeds
+    75 ms, ignoring tracking once a step fails to speed it up (slow for another reason). Result: 60 fps at pixel
+    ratio 0.85–1 with tracking at 15–20 results/s and 45–60 ms. The tracking view pauses the organism entirely.
 
 ## TSL lessons (three.js r187)
 

@@ -39,16 +39,19 @@ to you, not a filter on your video.
 | R2 | GPU fluid (stable fluids) and GPU particles; disintegration and reconstruction | Yes | Brave: grab, shockwave, material and disintegration screenshots |
 | R3 | WebGL2 fallback and a clear error when neither backend starts | Yes | Brave with `?webgl`: same scene at 60 fps (medium tier). Error path not exercised |
 | A1 | Procedural audio, off by default | Yes | Brave: AudioContext `running` after `S`; worklet loaded in the production build. Not listened to |
-| P1 | Adaptive resolution and quality tiers | Yes | Unit tests; Brave: stepped resolution down under load in an earlier, heavier build; the current build holds pixel ratio 1.0 at 60 fps |
+| P1 | Adaptive resolution and quality, aware of tracking load; 60 fps cap on high-refresh screens | Yes | Unit tests; Brave on the M1 Pro's own 120 Hz Retina display (pixel ratio 2): before, tracking fell to ~4.5 results/s at ~200 ms; after, rendering holds 60 fps at pixel ratio 0.85–1 and tracking 15–20 results/s at 45–60 ms |
+| T7 | Hand calibration: right-hand label, pinch range, comfortable reach | Yes | Unit tests (flow, thresholds, reach mapping, storage); Brave: step 1 completed with an injected synthetic hand. Not yet with a real hand |
 | U1 | Intro, HUD with live values only, help, calibration, debug, hide UI, keyboard control | Yes | Brave screenshots at 1440×900 and 390×844; no horizontal overflow |
+| U2 | Tracking view: mirrored camera, coloured hand skeleton, face overlay, live checklist of every signal and gesture | Yes | Brave at 1728×1000 (pixel ratio 2) and 390×844 with the synthetic camera plus an injected synthetic hand: skeleton, labels, pinch event and checklist render. Not yet with a real person |
 
 ## Manual checks still needed (need a real person in front of a camera)
 
-1. **Hand sides.** Raise only your right hand: the debug overlay must label it R. If it says L, set
-   `config.hands.swapLabels = false`.
+1. **Hand sides.** Hand calibration (`T`, then `K`) measures this. Without it, raise only your right hand: the
+   tracking view must label it RIGHT. If it says LEFT, set `config.hands.swapLabels = false`.
 2. **Head pose signs.** Turn your head to your right, look up, tilt clockwise; the debug panel's yaw, pitch and roll
    should all go positive. Flip the matching entry in `HEAD_SIGNS` (`src/input/face.ts`) if not.
-3. **Blink sides.** Wink your left eye: the debug panel's "Eye closure L" must rise.
+3. **Blink sides.** Wink your left eye: in the tracking view your left eye's outline must turn red and
+   "Left eye closed" must rise.
 4. **Thresholds.** Pinch, push, flick, clap and blink thresholds in `src/app/config.ts` are first guesses.
 5. **Gaze.** Calibrate, then check the debug gaze marker follows your eyes within roughly a tenth of the screen.
 

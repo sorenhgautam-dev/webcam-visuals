@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { FramePacer } from '../src/app/FramePacer';
 import { QualityManager } from '../src/app/QualityManager';
 import { CameraManager, type CameraDeps } from '../src/camera/CameraManager';
 
@@ -133,5 +134,61 @@ describe('QualityManager', () => {
     const before = q.frameMs;
     q.sample(5000, 5);
     expect(q.frameMs).toBe(before);
+  });
+
+  it('steps down when tracking is starved even though frames look fine', () => {
+    const q = new QualityManager('high');
+    q.setMode('auto');
+    for (let i = 0; i < 60 * 6; i++) q.sample(16.7, 1 / 60, 180);
+    expect(q.scale).toBeLessThan(1);
+  });
+
+  it('stops blaming the renderer when lowering quality does not speed tracking up', () => {
+    const q = new QualityManager('high');
+    q.setMode('auto');
+    // Tracking slow for another reason (CPU-bound): it never improves.
+    for (let i = 0; i < 60 * 60; i++) q.sample(16.7, 1 / 60, 120);
+    expect(q.tier).toBe('high');
+    expect(q.scale).toBeGreaterThanOrEqual(0.95);
+  });
+
+  it('leaves healthy tracking alone', () => {
+    const q = new QualityManager('high');
+    q.setMode('auto');
+    for (let i = 0; i < 60 * 30; i++) q.sample(16.7, 1 / 60, 40);
+    expect(q.scale).toBe(1);
+    expect(q.tier).toBe('high');
+  });
+
+  it('treats a frame rate stuck just under 60 fps as slow', () => {
+    const q = new QualityManager('high');
+    q.setMode('auto');
+    for (let i = 0; i < 60 * 6; i++) q.sample(19, 1 / 60);
+    expect(q.scale).toBeLessThan(1);
+  });
+});
+
+describe('FramePacer', () => {
+  const run = (hz: number, seconds: number): number => {
+    const p = new FramePacer();
+    let accepted = 0;
+    for (let i = 0; i < hz * seconds; i++) if (p.accept((i * 1000) / hz) !== null) accepted++;
+    return accepted / seconds;
+  };
+
+  it('halves a 120 Hz display to 60 renders per second', () => {
+    expect(run(120, 4)).toBeCloseTo(60, -1);
+  });
+
+  it('renders every frame on 60 Hz and 90 Hz displays', () => {
+    expect(run(60, 4)).toBeCloseTo(60, -1);
+    expect(run(90, 4)).toBeCloseTo(90, -1);
+  });
+
+  it('reports the interval since the last rendered frame', () => {
+    const p = new FramePacer();
+    p.accept(0);
+    expect(p.accept(8.33)).toBeNull();
+    expect(p.accept(16.67)).toBeCloseTo(16.67, 2);
   });
 });

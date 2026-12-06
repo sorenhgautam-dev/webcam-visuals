@@ -39,10 +39,13 @@ export interface QualitySettings {
   maxDpr: number;
 }
 
+// maxDpr stays at or below 1 even on Retina screens: a full-screen raymarcher
+// at pixel ratio 2 draws 4× the pixels, saturates the GPU and starves hand and
+// face tracking (measured on an M1 Pro: tracking fell from ~20 to ~4.5 results/s).
 export const QUALITY: Record<QualityTier, QualitySettings> = {
-  high: { steps: 80, particles: 1, bloom: true, maxDpr: 2 },
-  medium: { steps: 60, particles: 0.6, bloom: true, maxDpr: 1.5 },
-  low: { steps: 44, particles: 0.3, bloom: false, maxDpr: 1 },
+  high: { steps: 80, particles: 1, bloom: true, maxDpr: 1 },
+  medium: { steps: 60, particles: 0.6, bloom: true, maxDpr: 0.85 },
+  low: { steps: 44, particles: 0.3, bloom: false, maxDpr: 0.7 },
 };
 
 export interface StageInfo {
