@@ -1,18 +1,17 @@
 # CHROME GOD
 
-A real-time, browser-based webcam experience. You steer a living liquid-chrome organism with your hands, eyes,
-blinks, expressions and head. Everything runs locally in the browser; no video leaves the device.
+A real-time webcam experience in the browser. A living mass of liquid chrome answers your hands, your gaze, your
+blinks, your expressions and your head. Hand and face tracking run on your device; no video or landmarks leave
+the browser.
 
-**Status: foundation only.** The experience is not built yet. The app currently renders a capability report
-(WebGPU, WebGL2, camera API, workers, audio) for the browser it runs in. See [SPEC.md](SPEC.md) for what is
-intended, implemented and verified.
+See [SPEC.md](SPEC.md) for what is implemented and what has actually been verified, and the
+[interaction map](docs/interaction-map.md) for every gesture and what it does.
 
 ## Requirements
 
-- Node.js `^20.19.0` or `>=22.12.0` (Vite 8). Node 20 reached end of life in April 2026, so prefer 22 or newer.
-- npm
-- A browser with WebGPU for development. See [docs/technical-decisions.md](docs/technical-decisions.md) for the
-  support picture and what is still unverified.
+- Node.js `^20.19.0` or `>=22.12.0` (Vite 8). Node 20 is past end of life, so prefer 22 or newer.
+- A desktop browser with WebGPU (current Chrome, Edge or Brave). Without WebGPU it falls back to WebGL2
+  automatically. A webcam is optional: mouse mode works without one.
 
 ## Quick start
 
@@ -21,26 +20,68 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-The camera API only works on `localhost` or HTTPS.
+The camera only works on `localhost` or HTTPS. Click **Enable camera**, or **Use mouse instead**.
+Append `?webgl` to the URL to force the WebGL2 fallback.
+
+## Controls
+
+| Input | Effect |
+| ----- | ------ |
+| Move a hand | The organism leans toward it |
+| Pinch and pull | Grab and stretch the surface; release to let it snap back. A quick pinch gives a sharp impulse |
+| Push a palm toward the camera | Shove the surface away |
+| Rotate a wrist | Twist |
+| Two hands apart / together / twisting | Expand / compress / spiral |
+| Clap | Inward collapse; rebuilds it after disintegration |
+| Blink, then burst both hands apart | Disintegrate |
+| Hold your gaze on it | Crystalline formation where you look (best after calibration) |
+| Blink / double blink / long blink | Shockwave / next metal / studio ↔ night (or rebuild) |
+| Jaw / brows | Energy / intensity |
+| Turn, nod, tilt your head | Rotates the reflections, raises it, rolls it |
+| Mouse | Move to attract, drag to grab, wheel to expand, double-click for a shockwave |
+
+Keys: `Space` shockwave · `M` metal · `D` disintegrate · `N` night · `C` calibrate gaze · `G` debug ·
+`Q` quality · `S` sound · `V` camera · `R` reset · `H` hide UI · `?` help.
 
 ## Commands
 
-| Command             | What it does                                              |
-| ------------------- | --------------------------------------------------------- |
-| `npm run dev`       | Vite dev server with hot reload                           |
-| `npm run typecheck` | Strict TypeScript check, no emit                          |
-| `npm run build`     | Typecheck, then production build into `dist/`             |
-| `npm run preview`   | Serve the production build locally                        |
-
-Vite transpiles TypeScript without type-checking, so run `typecheck` (or `build`) before trusting a change.
+| Command             | What it does                                    |
+| ------------------- | ----------------------------------------------- |
+| `npm run dev`       | Vite dev server with hot reload                 |
+| `npm run typecheck` | Strict TypeScript check, no emit                |
+| `npm test`          | Unit tests (Vitest)                             |
+| `npm run build`     | Typecheck, then production build into `dist/`   |
+| `npm run preview`   | Serve the production build locally              |
 
 ## Where things are
 
-- `src/main.ts`: entry point.
-- `src/diagnostics/`: feature detection and the capability report.
-- `SPEC.md`: product vision, behavior ledger, acceptance criteria.
-- `docs/interaction-map.md`: body signals mapped to visual and audio responses.
-- `docs/technical-decisions.md`: stack choices, alternatives, open questions.
-- `docs/visual-direction.html`: open directly in a browser; a 2D reference for the look and palette.
+```
+src/
+  app/          App lifecycle and frame loop, tunables (config.ts), adaptive quality
+  camera/       Camera permission, device states, frame pump (requestVideoFrameCallback)
+  vision/       MediaPipe in a module worker; latest-frame client; landmark indices
+  input/        Signal conditioning: One Euro filter, hands, two-hand gestures, face, blinks, gaze, pointer
+  interaction/  The shared interaction state and every gesture-to-response rule
+  simulation/   CPU body (lobes + tendrils), GPU fluid (render passes), GPU particles (compute)
+  rendering/    Renderer and post chain, raymarched chrome organism, procedural environments, materials
+  audio/        Procedural audio: modal-resonator AudioWorklet, drone, shimmer
+  ui/           Intro, HUD, help, calibration, debug panel
+tests/          Unit tests
+public/models/  MediaPipe model files (see the README there for source, checksums and licence)
+```
 
-New `src/` modules are added when they get their first real file, not in advance.
+Tunables (thresholds, filter settings, sizes) are in `src/app/config.ts`.
+
+## Privacy
+
+Camera frames go from the camera to a Web Worker in this tab and nowhere else. The models and WASM are served
+from this project, not from a CDN. Gaze calibration is stored in this browser's `localStorage` and can be
+cleared from the calibration screen. Sound is off until you turn it on.
+
+## Known limitations
+
+- Tracking was verified with Chromium's synthetic test camera, which contains no hands or face. Detection
+  quality with a real person, the left/right hand mapping, head-pose signs and blink sides still need a manual
+  check (listed in SPEC.md).
+- Gaze from a webcam is approximate. Calibration helps; expect a few percent of the screen of error at best.
+- Measured on one machine (Apple M1 Pro). Other GPUs, Safari and Firefox are untested.

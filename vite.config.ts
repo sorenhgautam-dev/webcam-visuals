@@ -1,5 +1,13 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  build: { target: 'es2023' },
+  // three.js's WebGPU build alone is ~900 kB minified; that is expected, not a regression.
+  build: { target: 'es2023', chunkSizeWarningLimit: 1200 },
+  // The vision worker is a module worker (MediaPipe's module WASM loader needs import()).
+  worker: { format: 'es' },
+  test: {
+    include: ['tests/**/*.test.ts'],
+    environment: 'node',
+  },
 });

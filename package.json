@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview"
   },
@@ -19,7 +20,9 @@
   "devDependencies": {
     "@types/three": "0.187.0",
     "@webgpu/types": "0.1.74",
+    "playwright-core": "^1.65.2",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1"
+    "vite": "^8.4.1",
+    "vitest": "^4.1.12"
   }
 }

@@ -1,63 +1,78 @@
 # Technical decisions
 
-Only choices that were weighed. Exact versions live in `package.json` and `package-lock.json`, not here.
-"Hands-on" means checked on this machine (Apple M1 Pro, Chrome 158, macOS) during setup. Everything else
-comes from documentation and search results read on 2026-12-06 and should be re-checked before relying on it.
+Only choices that were weighed. Exact versions live in `package.json` and `package-lock.json`.
+"Hands-on" means checked on this machine (Apple M1 Pro, Brave 1.98 / Chromium 156, macOS).
+
+## Architecture
+
+```
+camera (rVFC) ──ImageBitmap──▶ vision worker (MediaPipe hand + face, GPU delegate)
+                                   │ typed arrays, capture timestamps
+                                   ▼
+main thread: input conditioning (One Euro, blink FSM, gaze model, gestures)
+          ──▶ InteractionEngine (one shared state + events)
+          ──▶ BodySim (CPU, 120 Hz substeps) ──uniforms──▶ GPU: fluid passes, particle compute,
+                                                             raymarched organism, post chain
+          ──▶ AudioEngine (worklet + Web Audio graph)
+```
+
+Rendering never waits for inference: the worker answers asynchronously and each frame consumes the newest
+result. Only one camera frame is in flight at a time; frames that arrive meanwhile are skipped, not queued.
 
 ## Decided
 
-1. **Tooling: npm, Vite, strict TypeScript.** Vite transpiles without type-checking, so `npm run build` runs
-   `tsc --noEmit` first. TypeScript is the 7.x native compiler; `tsc --noEmit` and the Vite build both work
-   (hands-on). Tools that import the TypeScript API, such as some lint plugins, may lag; none are installed.
-2. **Rendering: Three.js `WebGPURenderer` with TSL, WebGPU-first.** The simulation wants compute shaders and
-   storage buffers, which only the WebGPU backend runs. In the pinned version the `three/webgpu` and `three/tsl`
-   entry points exist, the renderer exposes `compute` and `computeAsync`, and a `forceWebGL` option exists
-   (hands-on, from the installed package and its types; nothing has been rendered). WebGPU is available on this
-   machine, with `shader-f16` and `timestamp-query` (hands-on, via the capability report).
-3. **One graphics engine.** No second engine and no React or React Three Fiber layer. The HUD is plain DOM.
-4. **Tracking: `@mediapipe/tasks-vision`, pinned exactly, started on the main thread.** Moving it to a worker is an
-   optimization to earn, not a starting assumption (see unresolved 2).
-5. **Audio: native Web Audio.** Add an AudioWorklet only for processing that needs sample-level control.
-6. **No test runner, linter or formatter yet.** Add a test runner when the first real logic lands; signal
-   conditioning (filters, blink events) is the obvious first candidate.
+1. **Tooling: npm, Vite, strict TypeScript, Vitest.** `npm run build` typechecks first.
+2. **Rendering: Three.js `WebGPURenderer` with TSL, WebGPU first, WebGL2 fallback.** The fallback runs the same
+   node materials, and three.js runs the particle compute through transform feedback (hands-on: same scene at
+   60 fps with `?webgl`). `RenderPipeline` (not the deprecated `PostProcessing`) with bloom, chromatic aberration
+   and film grain.
+3. **The organism is a raymarched SDF, not a mesh.** Smooth-min lobes and tapered tendril capsules come from a
+   small CPU simulation (8 lobes and 20 tendril points, sent as uniforms). Per-pixel detail (breathing ripples,
+   shockwave rings, gaze spikes, the disintegration carve) is analytic displacement. It writes real depth, so
+   particles sort against it correctly.
+4. **CPU for the body, GPU for the rest.** The body has too few elements to benefit from compute and would need a
+   GPU→CPU readback for audio and UI. The fluid (128² velocity, 256² dye, 20 Jacobi iterations) and 16 000
+   particles run on the GPU, and nothing is ever read back.
+5. **Tracking: `@mediapipe/tasks-vision` in a module worker.** The package's `vision_wasm_module_internal` loader
+   works in a module worker: its `importScripts` attempt fails and it falls back to `import()` (hands-on). The GPU
+   delegate gets its own `OffscreenCanvas` and falls back to CPU if that fails. Handedness labels assume a mirrored
+   image, so raw frames swap them (`config.hands.swapLabels`).
+6. **Models and WASM are served from this project.** No CDN at runtime (SPEC acceptance 6).
+7. **Gestures derived from landmarks, not GestureRecognizer.** That is one model fewer, and pinch, push and roll
+   need continuous values anyway.
+8. **Signal conditioning.** One Euro filters on every continuous signal. Hand-position `beta` is large (0.8 per
+   screen-width per second): with the original 0.04, the filtered distance lagged a real clap by about 330 ms. Fast
+   events (claps) use unfiltered palm positions. Tracking loss holds for 160 ms, then fades confidence over 350 ms.
+9. **Audio: AudioWorklet modal synthesis plus a small Web Audio graph.** Struck-metal events come from damped
+   resonators with inharmonic partials. A synthetic impulse response gives the room. No samples, no Tone.js.
+10. **Adaptive quality.** It watches the real frame interval. Sustained slow frames lower the render scale, then
+    the tier (raymarch steps, particle count, bloom). Sustained headroom climbs back, but not above the scale that
+    proved too slow.
+11. **No cross-origin isolation.** Nothing needs `SharedArrayBuffer`.
+
+## TSL lessons (three.js r187)
+
+- **Layout functions can't read uniforms.** `Fn(..., layout)` functions are cached across shaders, so their
+  bodies must depend only on their inputs. The SDF is therefore expanded inline.
+- **Snapshot arguments with `.toVar()` before loops.** An inline expression that refers to an outer `Loop` index
+  is re-evaluated inside inner loops, where the generated code shadows that index. This produced faceted normals
+  until the SDF argument was snapshotted.
+- **`smoothstep` edges must be ordered** (`edge0 < edge1`). Reversed edges are undefined on the GPU.
+- **`toVar()`, `Loop` and `If` need an active stack.** Build them inside `Fn(() => ...)()`.
+- **Pass an explicit center to `chromaticAberration`**: `null` throws while the node builds.
 
 ## Alternatives considered
 
-| Option | Why not (for now) |
-| ------ | ----------------- |
-| Raw WebGPU + WGSL | Reimplements scene, camera, environment maps and loaders. Revisit only if TSL becomes the bottleneck. |
-| Three.js WebGL2 + GLSL | Works almost everywhere but has no compute. Particle simulation would need texture ping-pong. Kept as the possible fallback path. |
-| Babylon.js, PlayCanvas, regl or OGL | A second engine for no gain over Three.js. |
-| React Three Fiber | Adds a framework to a project with almost no UI. |
-| Rendering inside a worker via OffscreenCanvas | Premature. Tracking and rendering share one GPU, so measure before splitting threads. |
+| Option | Why not |
+| ------ | ------- |
+| Marching-cubes mesh from a GPU density field | More passes and readback-free meshing is complex; raymarching gives smoother chrome for one object |
+| Raw WebGPU + WGSL | Reimplements scene, environment prefiltering and the post chain; loses the WebGL2 fallback |
+| MediaPipe on the main thread | Inference (40–55 ms here) would stall rendering |
+| Rendering in a worker (OffscreenCanvas) | Not needed: the main thread is light once inference is off it |
+| Tone.js | Native Web Audio and one worklet cover everything used |
 
-## Browser support (documentation, not hands-on)
+## Still open
 
-WebGPU is reported as shipping in Chrome and Edge 144 and later, Firefox 141 on Windows and 145 on macOS arm64,
-and Safari 26. Android and Linux coverage is uneven. The sources are dated November 2025 and May 2026, so
-confirm against current data before choosing a support target.
-
-- [WebGPU is now supported in major browsers (web.dev)](https://web.dev/blog/webgpu-supported-major-browsers)
-- [WebGPU implementation status (gpuweb wiki)](https://github.com/gpuweb/gpuweb/wiki/Implementation-Status)
-- [Three.js WebGPURenderer manual](https://threejs.org/manual/en/webgpurenderer)
-- [MediaPipe Tasks Vision (JS API)](https://developers.google.com/edge/api/mediapipe/js/tasks-vision)
-
-## Unresolved
-
-1. **No-WebGPU strategy.** The renderer's WebGL2 backend can draw TSL materials but cannot run compute. Either
-   ship WebGPU-only with a clear message (SPEC R3), or build a non-compute simulation path. Decide after a small
-   simulation spike shows what the compute path actually costs.
-2. **Where MediaPipe runs.** The ESM bundle's loader injects a `<script>` tag when `importScripts` is missing, and
-   a module worker has neither `importScripts` nor `document`. The package also ships a
-   `vision_wasm_module_internal.js` variant whose purpose is unconfirmed. So a worker needs a spike, possibly a
-   classic worker. Per its docs, OffscreenCanvas use with MediaPipe also needs WebGL2.
-3. **Hosting models and WASM.** SPEC acceptance 6 forbids third-party hosts at runtime, so the `.task` model files
-   and the WASM files must be served from this project. Nothing is downloaded or copied yet.
-4. **Gestures.** MediaPipe's GestureRecognizer versus gestures derived from landmarks (see the interaction map).
-5. **Frame budget.** How rendering and tracking share the GPU, and the resolution-scaling policy when frames slip.
-6. **Support target.** Chrome-only to start, or Safari 26 as well. Mobile is out of scope for now.
-7. **Typefaces.** Roles are sketched in `docs/visual-direction.html`; families are not chosen or loaded.
-8. **Node version.** Node 20 is past end of life but satisfies Vite's range today. Move to 22 or newer when
-   convenient.
-9. **Cross-origin isolation.** Only needed if `SharedArrayBuffer` is, for example for audio ring buffers. It adds
-   hosting constraints, so do not enable it speculatively.
+1. Safari 26 and Firefox WebGPU are untested.
+2. Real-person tuning of every threshold in `src/app/config.ts` (see SPEC, manual checks).
+3. Node 20 is past end of life; move to 22 or newer.
