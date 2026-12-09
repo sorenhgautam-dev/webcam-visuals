@@ -1,99 +1,146 @@
 # CHROME GOD
 
-A real-time webcam experience in the browser. A living mass of liquid chrome answers your hands, your gaze, your
-blinks, your expressions and your head. Hand and face tracking run on your device; no video or landmarks leave
-the browser.
+A blob of liquid chrome that lives in your browser and reacts to you through your webcam.
 
-See [SPEC.md](SPEC.md) for what is implemented and what has actually been verified, and the
-[interaction map](docs/interaction-map.md) for every gesture and what it does.
+Move your hand and it leans toward you. Pinch and pull to stretch it, pull hard enough and a droplet rips off.
+Open your hand and snap it shut into a fist and the whole thing bursts apart. It watches your face too: blinks
+send shockwaves through it, opening your jaw gives it energy, and turning your head swings the reflections
+around.
 
-## Requirements
+Everything runs on your machine. The camera feed goes to MediaPipe running in web workers in the same tab and
+never gets uploaded anywhere.
 
-- Node.js `^20.19.0` or `>=22.12.0` (Vite 8). Node 20 is past end of life, so prefer 22 or newer.
-- A desktop browser with WebGPU (current Chrome, Edge or Brave). Without WebGPU it falls back to WebGL2
-  automatically. A webcam is optional: mouse mode works without one.
+It's a side project and still rough in places, see [what's not done yet](#whats-not-done-yet).
 
-## Quick start
+## Running it
+
+You need Node 20.19+ or 22.12+ (22 is better, 20 is end of life) and a browser with WebGPU. I use Brave, Chrome
+and Edge should work too. If your browser doesn't have WebGPU it falls back to WebGL2 by itself.
 
 ```sh
 npm install
-npm run dev        # http://localhost:5173
+npm run dev
 ```
 
-The camera only works on `localhost` or HTTPS. Click **Enable camera**, or **Use mouse instead**.
-Append `?webgl` to the URL to force the WebGL2 fallback, `?hands=1` to track hands in one worker instead of two
-(for slower machines), or `?gpu` to run tracking on the GPU delegate (usually slower here: it competes with
-the renderer).
+Open http://localhost:5173 and hit **Enable camera**. No webcam, or you don't feel like turning it on? **Use
+mouse instead** works fine. (The camera only works on localhost or https, browsers block it otherwise.)
 
-**First time with the camera:** press `T` for the tracking view. It shows your mirrored camera with your
-tracked body, hands and face drawn over it (`B` turns the body skeleton off), and a live checklist of every gesture: what is detected right now, what
-has fired and what hasn't. Press `K` there to calibrate your hands (about 15 seconds): it learns which hand
-is your right, your pinch range and the area you can comfortably reach. If you calibrated before this
-version, press `K` again: pinch is now measured in 3D, so the old pinch range was reset.
+A few URL flags I use while testing:
 
-## Controls
+- `?webgl` forces the WebGL2 fallback
+- `?hands=1` uses one hand tracking worker instead of two, try it if your machine is struggling
+- `?gpu` runs tracking on the GPU. On my laptop that's actually slower because it fights the renderer for the
+  GPU, but yours might be different
 
-| Input | Effect |
-| ----- | ------ |
-| Move a hand | The organism leans toward it |
-| Pinch and pull | Grab and stretch the surface; release to let it snap back. A quick pinch gives a sharp impulse |
-| Pinch and pull far | A droplet tears off and follows your fingers. Let go to throw it: it floats, drifts home and merges back |
-| Pinch a loose droplet | Pick it up again; drop it onto the body to merge it straight away |
-| Open hand, then a fast fist | Burst: the body splits into droplets that fly apart and come back one by one |
-| Push a palm toward the camera | Shove the surface away |
-| Rotate a wrist | Twist |
-| Two hands apart / together / twisting | Expand / compress / spiral |
-| Clap | Inward collapse; rebuilds it after disintegration |
-| Blink, then burst both hands apart | Disintegrate |
-| Hold your gaze on it | Crystalline formation where you look (best after calibration) |
-| Blink / double blink / long blink | Shockwave / next metal / studio ↔ night (or rebuild) |
-| Jaw / brows | Energy / intensity |
-| Turn, nod, tilt your head | Rotates the reflections, raises it, rolls it |
-| Mouse | Move to attract, drag to grab (drag far to tear off a droplet), wheel to expand, double-click for a shockwave |
+## First time? Calibrate
 
-Keys: `T` tracking view · `K` calibrate hands · `C` calibrate gaze · `Space` shockwave · `F` burst · `M` metal ·
-`D` disintegrate · `N` night · `G` debug · `Q` quality · `S` sound · `V` camera · `R` reset · `H` hide UI ·
-`?` help.
+Press `T` to open the tracking view. You see yourself mirrored with the skeleton drawn over your hands, face and
+body (`B` hides the body), plus a checklist that lights up as each gesture gets picked up. It's the easiest way to
+see what's actually working.
 
-## Commands
+While you're there, press `K` to calibrate your hands. Takes about 15 seconds. It works out which hand is your
+right one (MediaPipe's left/right labels can come out swapped), how far your pinch goes, and how far you can
+comfortably reach, so you don't have to stretch to get to the edges of the screen.
 
-| Command             | What it does                                    |
-| ------------------- | ----------------------------------------------- |
-| `npm run dev`       | Vite dev server with hot reload                 |
-| `npm run typecheck` | Strict TypeScript check, no emit                |
-| `npm test`          | Unit tests (Vitest)                             |
-| `npm run build`     | Typecheck, then production build into `dist/`   |
-| `npm run preview`   | Serve the production build locally              |
+If you calibrated on an older version, do it again. Pinch is measured in 3D now, so the old pinch values got
+reset.
 
-## Where things are
+## What you can do
+
+**One hand**
+
+- move it around and the blob leans toward it
+- pinch and pull to stretch it, let go and it snaps back. A quick, snappy pinch gives it a smack
+- pinch and pull far to tear off a droplet. It follows your fingers, let go to throw it. It floats around for a
+  bit, then drifts home and merges back in
+- pinch a loose droplet to pick it up again, drop it on the body to merge it straight away
+- open hand, then close it into a fist quickly: the blob bursts into droplets that fly apart and come back one
+  by one
+- push your palm toward the camera to shove the surface away
+- rotate your wrist to twist it
+
+**Two hands**
+
+- pull them apart to expand it, bring them together to squash it, twist them for a spiral
+- clap for an inward collapse
+- blink, then throw both hands apart, and it disintegrates. Clap or do a long blink to bring it back (it also
+  rebuilds itself after about 7 seconds)
+
+**Face**
+
+- blink for a shockwave
+- double blink to switch metal
+- long blink to flip between studio and night lighting
+- open your jaw for energy, raise your brows for intensity
+- turn, nod or tilt your head and the reflections follow
+- stare at one spot for a second or so and crystal spikes grow there. This works a lot better after gaze
+  calibration (`C`)
+
+**Mouse:** move to attract, drag to grab (drag far to tear off a droplet), scroll to expand, double click for a
+shockwave.
+
+**Keys:** `T` tracking view, `K` calibrate hands, `C` calibrate gaze, `Space` shockwave, `F` burst, `M` metal,
+`D` disintegrate, `N` night, `G` debug, `Q` quality, `S` sound, `V` camera on/off, `R` reset, `H` hide UI, `?`
+help.
+
+The full list with the exact thresholds is in [docs/interaction-map.md](docs/interaction-map.md).
+
+## How it works (short version)
+
+- Three.js with the WebGPU renderer and TSL shaders. The blob isn't a mesh, it's a raymarched SDF: 8 lobes
+  blended together plus a few tendrils, with the physics running on the CPU. The fluid and particles run on the
+  GPU.
+- Hand tracking runs in two web workers that take turns on camera frames, and a third one handles your face (and
+  your body while the tracking view is open). They all run on the CPU, which turned out faster than the GPU
+  because the GPU is busy rendering.
+- Hand positions get smoothed with One Euro filters and pushed a little ahead between frames, so the blob keeps
+  up with you even though tracking only runs about 30 times a second.
+- All the sound is synthesized (an AudioWorklet full of resonators, no samples). It's off until you press `S`.
+
+On my M1 Pro it holds 60 fps with hands tracked about 30 times a second, and it's roughly a tenth of a second
+from moving your hand to the blob reacting.
+
+Why things ended up the way they did: [docs/technical-decisions.md](docs/technical-decisions.md).
+What's built vs. what's actually been checked: [SPEC.md](SPEC.md).
+
+## Project layout
 
 ```
 src/
-  app/          App lifecycle and frame loop, tunables (config.ts), adaptive quality
-  camera/       Camera permission, device states, frame pump (requestVideoFrameCallback)
-  vision/       MediaPipe in module workers (two for hands, one for face and body); the pool client; landmark indices
-  input/        Signal conditioning: One Euro filter, hands, two-hand gestures, face, blinks, gaze, pointer
-  interaction/  The shared interaction state and every gesture-to-response rule
-  simulation/   CPU body (lobes + tendrils), GPU fluid (render passes), GPU particles (compute)
-  rendering/    Renderer and post chain, raymarched chrome organism, procedural environments, materials
-  audio/        Procedural audio: modal-resonator AudioWorklet, drone, shimmer
-  ui/           Intro, HUD, help, calibration, debug panel
-tests/          Unit tests
-public/models/  MediaPipe model files (see the README there for source, checksums and licence)
+  app/          main loop, config.ts (every tunable lives here), adaptive quality
+  camera/       webcam setup and the frame pump
+  vision/       MediaPipe workers
+  input/        filtering and gesture detection for hands, face, blinks, gaze, mouse
+  interaction/  what each gesture actually does to the blob
+  simulation/   blob physics (CPU), fluid and particles (GPU)
+  rendering/    renderer, chrome shader, environments, materials
+  audio/        procedural sound
+  ui/           HUD, help, calibration screens, debug panel
+tests/          vitest tests
+public/models/  MediaPipe models (where they're from and their licence is in the README there)
 ```
 
-Tunables (thresholds, filter settings, sizes) are in `src/app/config.ts`.
+If something feels too sensitive or not sensitive enough, the thresholds are all in `src/app/config.ts`.
+
+## Scripts
+
+- `npm run dev` dev server with hot reload
+- `npm test` run the tests
+- `npm run typecheck` TypeScript check only
+- `npm run build` typecheck, then build into `dist/`
+- `npm run preview` serve the build locally
 
 ## Privacy
 
-Camera frames go from the camera to Web Workers in this tab and nowhere else. The models and WASM are served
-from this project, not from a CDN. Hand and gaze calibration are stored in this browser's `localStorage` and
-can be cleared from the tracking view and the gaze calibration screen. Sound is off until you turn it on.
+Nothing gets uploaded. Frames go from your camera to workers in the same tab and that's it. The models and the
+WASM files ship with the project, so there's no CDN either. Your hand and gaze calibration are saved in the
+browser's localStorage, and you can clear them from the tracking view and the gaze calibration screen.
 
-## Known limitations
+## What's not done yet
 
-- Tracking was verified with synthetic cameras: Chromium's test pattern, and drawn hands and a face that
-  MediaPipe detects. Detection quality with a real person, the left/right hand mapping, head-pose signs and blink sides still need a manual
-  check (listed in SPEC.md).
-- Gaze from a webcam is approximate. Calibration helps; expect a few percent of the screen of error at best.
-- Measured on one machine (Apple M1 Pro). Other GPUs, Safari and Firefox are untested.
+- I've mostly tested tracking with fake camera input (drawn hands and faces that MediaPipe picks up), so the
+  gesture thresholds still need tuning with real hands. A few things, like which way head tilt goes and which
+  eye is which for winks, haven't been checked on a real face yet. SPEC.md has the full list.
+- Webcam gaze tracking is never going to be precise. Even after calibrating, expect it to be off by a few
+  percent of the screen.
+- I've only run it on my M1 Pro. Safari, Firefox and other GPUs are untested.
