@@ -34,7 +34,7 @@ import {
   viewZToPerspectiveDepth,
 } from 'three/tsl';
 import type Node from 'three/src/nodes/core/Node.js';
-import { CAPSULE_COUNT, LOBE_COUNT } from '../simulation/BodySim';
+import { BLEND_MERGED, CAPSULE_COUNT, CULL_COUNT, LOBE_COUNT } from '../simulation/BodySim';
 import { SHOCKWAVE_COUNT } from '../interaction/InteractionEngine';
 
 // The organism is a signed distance field raymarched per pixel: smooth-min
@@ -50,6 +50,7 @@ import { SHOCKWAVE_COUNT } from '../interaction/InteractionEngine';
 type F = Node<'float'>;
 type V3 = Node<'vec3'>;
 
+/** Bounding sphere radius of the settled organism; it grows while droplets are out. */
 const BOUND_RADIUS = 3.2;
 
 const smin = (a: F, b: F, k: F | number): F => {
@@ -60,6 +61,10 @@ const smin = (a: F, b: F, k: F | number): F => {
 
 export interface OrganismUniforms {
   lobes: Vector4[];
+  /** Per lobe, x = smooth-min blend radius: wide when attached, narrow for a droplet. */
+  lobeBlend: Vector4[];
+  /** Spheres (xyz, radius) per lobe and per tendril that contain every surface; rays that miss them all are skipped. */
+  cull: Vector4[];
   capA: Vector4[];
   capB: Vector4[];
   shocks: Vector4[];
@@ -82,12 +87,17 @@ export interface OrganismUniforms {
 
 export function createOrganism(studio: Texture, nocturne: Texture): { mesh: Mesh; u: OrganismUniforms } {
   const lobes = Array.from({ length: LOBE_COUNT }, () => new Vector4(0, 0, 0, 0.5));
+  const lobeBlend = Array.from({ length: LOBE_COUNT }, () => new Vector4(BLEND_MERGED, 0, 0, 0));
+  // Until the first update, one sphere at the origin as large as the old fixed bound.
+  const cull = Array.from({ length: CULL_COUNT }, () => new Vector4(0, 0, 0, BOUND_RADIUS));
   const capA = Array.from({ length: CAPSULE_COUNT }, () => new Vector4(0, 0, 0, 0.01));
   const capB = Array.from({ length: CAPSULE_COUNT }, () => new Vector4(0, 0, 0, 0.01));
   const shocks = Array.from({ length: SHOCKWAVE_COUNT }, () => new Vector4(0, 0, 0, 0));
   const shockAges = Array.from({ length: SHOCKWAVE_COUNT }, () => new Vector4(100, 0, 0, 0));
 
   const uLobes = uniformArray(lobes, 'vec4' as const);
+  const uLobeBlend = uniformArray(lobeBlend, 'vec4' as const);
+  const uCull = uniformArray(cull, 'vec4' as const);
   const uCapA = uniformArray(capA, 'vec4' as const);
   const uCapB = uniformArray(capB, 'vec4' as const);
   const uShocks = uniformArray(shocks, 'vec4' as const);
@@ -119,7 +129,7 @@ export function createOrganism(studio: Texture, nocturne: Texture): { mesh: Mesh
     const d = float(1e5).toVar();
     Loop(LOBE_COUNT, ({ i }) => {
       const L = uLobes.element(i);
-      d.assign(smin(d, length(p.sub(L.xyz)).sub(L.w), 0.42));
+      d.assign(smin(d, length(p.sub(L.xyz)).sub(L.w), uLobeBlend.element(i).x));
     });
     Loop(CAPSULE_COUNT, ({ i }) => {
       const a = uCapA.element(i);
@@ -177,17 +187,27 @@ export function createOrganism(studio: Texture, nocturne: Texture): { mesh: Mesh
     const ro = cameraPosition;
     const rd = normalize(positionWorld.sub(cameraPosition)).toVar();
 
-    // Enter the bounding sphere analytically, then sphere-trace.
-    const oc = ro.sub(uCenter);
-    const b = dot(oc, rd);
-    const c = dot(oc, oc).sub(BOUND_RADIUS * BOUND_RADIUS);
-    const disc = b.mul(b).sub(c);
-    If(disc.lessThan(0), () => {
+    // Intersect the per-lobe cull spheres analytically: a ray that misses
+    // them all is discarded at once, and the rest march only the span they cover.
+    const t = float(1e9).toVar();
+    const tFar = float(-1).toVar();
+    Loop(CULL_COUNT, ({ i }) => {
+      const S = uCull.element(i);
+      const oc = ro.sub(S.xyz);
+      const b = dot(oc, rd);
+      const disc = b.mul(b).sub(dot(oc, oc).sub(S.w.mul(S.w)));
+      If(disc.greaterThan(0), () => {
+        const sq = sqrt(disc);
+        const far = b.negate().add(sq);
+        If(far.greaterThan(0), () => {
+          t.assign(min(t, max(b.negate().sub(sq), 0)));
+          tFar.assign(max(tFar, far));
+        });
+      });
+    });
+    If(tFar.lessThan(0), () => {
       Discard();
     });
-    const sq = sqrt(max(disc, 0));
-    const tFar = b.negate().add(sq);
-    const t = max(b.negate().sub(sq), 0).toVar();
     const hit = float(0).toVar();
     Loop({ start: 0, end: uSteps, type: 'int' }, () => {
       const d = sdf(ro.add(rd.mul(t)));
@@ -257,7 +277,9 @@ export function createOrganism(studio: Texture, nocturne: Texture): { mesh: Mesh
   const viewZ = cameraViewMatrix.mul(vec4(hitPos, 1)).z;
   material.depthNode = viewZToPerspectiveDepth(viewZ, cameraNear, cameraFar);
 
-  const mesh = new Mesh(new SphereGeometry(BOUND_RADIUS, 48, 24), material);
+  // A unit sphere, scaled to the current bound each frame.
+  const mesh = new Mesh(new SphereGeometry(1, 48, 24), material);
+  mesh.scale.setScalar(BOUND_RADIUS);
   mesh.frustumCulled = false;
   mesh.renderOrder = 1;
 
@@ -265,6 +287,8 @@ export function createOrganism(studio: Texture, nocturne: Texture): { mesh: Mesh
     mesh,
     u: {
       lobes,
+      lobeBlend,
+      cull,
       capA,
       capB,
       shocks,

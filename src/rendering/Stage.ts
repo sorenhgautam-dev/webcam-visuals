@@ -22,7 +22,7 @@ import { Particles } from '../simulation/Particles';
 import type { BodySim } from '../simulation/BodySim';
 import type { MaterialController } from './materials';
 import { bakeEnvironments, type Environments } from './environment';
-import { createOrganism, type OrganismUniforms } from './organism';
+import { BOUND_RADIUS, createOrganism, type OrganismUniforms } from './organism';
 import type { Mesh } from 'three/webgpu';
 import type Node from 'three/src/nodes/core/Node.js';
 
@@ -194,9 +194,13 @@ export class Stage {
   /** Push the simulation state into GPU uniforms and run the GPU simulations. */
   update(dt: number, s: InteractionState, body: BodySim, materials: MaterialController): void {
     const u = this.organism.u;
-    body.writeUniforms(u.lobes, u.capA, u.capB);
+    body.writeUniforms(u.lobes, u.capA, u.capB, u.lobeBlend);
+    body.writeCullSpheres(u.cull);
     u.center.value.copy(body.center);
+    // The proxy sphere that gets rasterized only grows past its settled size
+    // while droplets are out; the cull spheres decide which pixels march.
     this.organism.mesh.position.copy(body.center);
+    this.organism.mesh.scale.setScalar(Math.max(BOUND_RADIUS, body.boundRadius()));
     s.shockwaves.forEach((w, i) => {
       u.shocks[i]!.set(w.origin.x, w.origin.y, w.origin.z, w.amplitude);
       u.shockAges[i]!.x = s.time - w.start;

@@ -1,7 +1,7 @@
-import { Vector3 } from 'three';
+import { Vector2, Vector3 } from 'three';
 import { config } from '../app/config';
 import { clamp, screenToWorld, wrapAngle, type ViewExtent } from '../interaction/coords';
-import { applyReach, type HandCalibration, type ReachBox } from './handCalibration';
+import { applyReach, openness, pinchRatio, type HandCalibration, type ReachBox } from './handCalibration';
 import { HAND, HAND_LANDMARK_COUNT } from '../vision/landmarks';
 import type { RawHand } from '../vision/types';
 import { OneEuroFilter } from './OneEuroFilter';
@@ -13,6 +13,7 @@ export type HandEvent =
   | { type: 'pinch-end'; side: Side }
   | { type: 'push'; side: Side; strength: number }
   | { type: 'flick'; side: Side; strength: number }
+  | { type: 'fist'; side: Side; strength: number }
   | { type: 'found'; side: Side }
   | { type: 'lost'; side: Side };
 
@@ -101,7 +102,16 @@ export class HandSlot {
   private unwrappedRoll = 0;
   private pushReadyAt = 0;
   private flickReadyAt = 0;
+  private lastOpenAt = Number.NEGATIVE_INFINITY;
+  private fistReadyAt = 0;
   private lastIngest = -Infinity;
+  /** Filtered positions from the last result, before prediction. */
+  private readonly baseWorld = new Vector3();
+  private readonly basePinch = new Vector3();
+  private readonly prevBase = new Vector3();
+  /** Motion used for prediction, world units per second (x, y). */
+  private readonly motion = new Vector2();
+  private hasPrev = false;
 
   constructor(
     side: Side,
@@ -172,7 +182,8 @@ export class HandSlot {
     s.velocity.set(this.fu.velocity * su * 2 * view.halfWidth, -this.fv.velocity * sv * 2 * view.halfHeight, s.depthVelocity * 1.8);
     s.speed = s.velocity.length();
 
-    const pinchRaw = dist(HAND.THUMB_TIP, HAND.INDEX_TIP) / scale;
+    // Shape ratios from the 3D world landmarks: turning the hand doesn't fake a pinch or a fist.
+    const pinchRaw = pinchRatio(L, aspect, raw.world);
     s.pinch = this.fPinch.filter(pinchRaw, tSec);
     s.pinchVelocity = this.fPinch.velocity;
     const mid = applyReach(
@@ -182,6 +193,17 @@ export class HandSlot {
     );
     screenToWorld(mid.u, mid.v, z, view, s.pinchWorld);
 
+    // Prediction base: the filtered positions, and how fast they are moving.
+    this.baseWorld.copy(s.world);
+    this.basePinch.copy(s.pinchWorld);
+    if (this.hasPrev) {
+      const a = 1 - Math.exp(-dtSec / cfg.predictSmoothing);
+      this.motion.x += ((this.baseWorld.x - this.prevBase.x) / dtSec - this.motion.x) * a;
+      this.motion.y += ((this.baseWorld.y - this.prevBase.y) / dtSec - this.motion.y) * a;
+    }
+    this.prevBase.copy(this.baseWorld);
+    this.hasPrev = true;
+
     const rawRoll = Math.atan2(my(HAND.PINKY_MCP) - my(HAND.INDEX_MCP), mx(HAND.PINKY_MCP) - mx(HAND.INDEX_MCP));
     if (this.prevRawRoll !== null) this.unwrappedRoll += wrapAngle(rawRoll - this.prevRawRoll);
     else this.unwrappedRoll = rawRoll;
@@ -189,14 +211,26 @@ export class HandSlot {
     s.roll = this.fRoll.filter(this.unwrappedRoll, tSec);
     s.rollVelocity = this.fRoll.velocity;
 
-    const tips = [HAND.INDEX_TIP, HAND.MIDDLE_TIP, HAND.RING_TIP, HAND.PINKY_TIP];
-    let tipReach = 0;
-    for (const tip of tips) tipReach += dist(tip, HAND.WRIST) / scale;
-    s.openness = clamp((tipReach / tips.length - 1.2) / 0.8, 0, 1);
+    s.openness = openness(L, aspect, raw.world);
 
     this.peakConfidence = clamp(raw.score, 0, 1);
     this.updateConfidence(t);
     this.detectEvents(t, out);
+  }
+
+  /**
+   * Carry the hand forward from its last result along its motion, by part of
+   * the time since that frame was captured. Call every render frame with the
+   * current time (same clock as the capture times).
+   */
+  extrapolate(nowMs: number): void {
+    const s = this.state;
+    if (!s.present || !this.hasPrev) return;
+    const lead = (clamp(nowMs - s.lastSeen, 0, cfg.predictMaxMs) / 1000) * cfg.predictGain;
+    const dx = this.motion.x * lead;
+    const dy = this.motion.y * lead;
+    s.world.set(this.baseWorld.x + dx, this.baseWorld.y + dy, this.baseWorld.z);
+    s.pinchWorld.set(this.basePinch.x + dx, this.basePinch.y + dy, this.basePinch.z);
   }
 
   /** Call when this hand was absent from a packet, and every render frame. */
@@ -240,8 +274,16 @@ export class HandSlot {
       out.push({ type: 'push', side: s.side, strength: clamp(s.depthVelocity / 4, 0.2, 1) });
       this.pushReadyAt = t + cfg.pushCooldownMs;
     }
+    // Fist: an open hand that closes quickly. Never fires for a hand that was
+    // already closed, so resting a fist in view does nothing.
+    if (s.openness > cfg.fistFromOpenness) this.lastOpenAt = t;
+    if (s.openness < cfg.fistOpenness && t - this.lastOpenAt < cfg.fistWindowMs && t >= this.fistReadyAt) {
+      out.push({ type: 'fist', side: s.side, strength: clamp(1.2 - (t - this.lastOpenAt) / cfg.fistWindowMs, 0.4, 1) });
+      this.fistReadyAt = t + cfg.fistCooldownMs;
+      this.lastOpenAt = Number.NEGATIVE_INFINITY;
+    }
     if (s.speed > cfg.flickSpeed && t >= this.flickReadyAt) {
-      out.push({ type: 'flick', side: s.side, strength: clamp(s.speed / 8, 0.2, 1) });
+      out.push({ type: 'flick', side: s.side, strength: clamp(s.speed / (2 * cfg.flickSpeed), 0.2, 1) });
       this.flickReadyAt = t + cfg.flickCooldownMs;
     }
   }
@@ -251,6 +293,9 @@ export class HandSlot {
     this.baselineScale = 0;
     this.prevRawRoll = null;
     this.lastIngest = -Infinity;
+    this.lastOpenAt = Number.NEGATIVE_INFINITY;
+    this.hasPrev = false;
+    this.motion.set(0, 0);
   }
 }
 
@@ -316,5 +361,11 @@ export class HandTracker {
   tick(t: number, out: HandEvent[]): void {
     this.left.decay(t, out);
     this.right.decay(t, out);
+  }
+
+  /** Predict both hands forward to now (render time). */
+  extrapolate(nowMs: number): void {
+    this.left.extrapolate(nowMs);
+    this.right.extrapolate(nowMs);
   }
 }

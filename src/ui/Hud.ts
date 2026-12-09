@@ -69,6 +69,9 @@ export class Hud {
         ...[
           ['Move a hand', 'It leans toward your hand'],
           ['Pinch and pull', 'Grab and stretch the surface; release to let it snap back'],
+          ['Pinch and pull far', 'Tear off a droplet and carry it; let go to throw it, and it drifts back and merges'],
+          ['Pinch a loose droplet', 'Pick it up again; drop it on the body to merge it'],
+          ['Open hand, then a fast fist', 'Burst it into droplets that fly apart and come back'],
           ['Quick pinch', 'A sharp impulse'],
           ['Push palm forward', 'Shove the surface away'],
           ['Rotate your wrist', 'Twist it'],
@@ -81,11 +84,11 @@ export class Hud {
           ['Open your jaw', 'Energy'],
           ['Raise your brows', 'Intensity'],
           ['Turn / nod / tilt your head', 'Move the reflections, raise it, roll it'],
-          ['Mouse', 'Move to attract, drag to grab, wheel to expand, double-click for a shockwave'],
+          ['Mouse', 'Move to attract, drag to grab (drag far to tear), wheel to expand, double-click for a shockwave'],
         ].flatMap(([k, v]) => [h('dt', {}, k!), h('dd', {}, v!)]),
       ),
       h('h2', {}, 'Keys'),
-      h('p', { class: 'help__keys' }, 'T tracking view (B body skeleton, K calibrate hands) · C calibrate gaze · Space shockwave · M metal · D disintegrate · N night · G debug · Q quality · S sound · V camera · R reset · H hide UI · ? help'),
+      h('p', { class: 'help__keys' }, 'T tracking view (B body skeleton, K calibrate hands) · C calibrate gaze · Space shockwave · F burst into droplets · M metal · D disintegrate · N night · G debug · Q quality · S sound · V camera · R reset · H hide UI · ? help'),
     );
 
     this.el = h(

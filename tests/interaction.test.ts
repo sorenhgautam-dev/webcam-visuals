@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { config } from '../src/app/config';
 import { FaceTracker, type FaceEvent } from '../src/input/face';
 import { GazeEstimator } from '../src/input/gaze';
 import { HandSlot, type HandEvent } from '../src/input/hands';
@@ -122,7 +123,7 @@ describe('BodySim', () => {
     expect(body.extent()).toBeLessThan(8);
   });
 
-  it('pulls the grabbed region toward the grab target', () => {
+  it('stretches the grabbed region toward a target short of the tear distance', () => {
     const engine = new InteractionEngine();
     const body = new BodySim();
     for (let i = 0; i < 120; i++) body.step(1 / 60, engine.state);
@@ -130,11 +131,12 @@ describe('BodySim', () => {
     g.active = true;
     g.id = 1;
     g.anchor.set(0.9, 0, 0);
-    g.target.set(2.2, 0, 0);
+    g.target.set(0.9 + config.body.tearDistance * 0.75, 0, 0);
     g.strength = 1;
     const before = Math.max(...body.lobes.map((l) => l.pos.x));
     for (let i = 0; i < 60; i++) body.step(1 / 60, engine.state);
     const after = Math.max(...body.lobes.map((l) => l.pos.x));
     expect(after).toBeGreaterThan(before + 0.3);
+    expect(body.lobes.some((l) => l.detached)).toBe(false);
   });
 });

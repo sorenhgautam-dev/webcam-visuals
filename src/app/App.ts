@@ -10,15 +10,15 @@ import { PointerInput, type PointerSignal } from '../input/pointer';
 import { TwoHandTracker, type TwoHandEvent } from '../input/twoHands';
 import { InteractionEngine } from '../interaction/InteractionEngine';
 import { Stage, QUALITY } from '../rendering/Stage';
-import { BodySim } from '../simulation/BodySim';
+import { BodySim, LOBE_COUNT } from '../simulation/BodySim';
 import { Calibration } from '../ui/Calibration';
 import { DebugPanel, type DebugSection } from '../ui/DebugPanel';
 import { fmt, h } from '../ui/dom';
 import { Hud, type HudModel } from '../ui/Hud';
 import { Intro } from '../ui/Intro';
 import { TrackingView, type Meter, type RowState, type TrackingGroup, type TrackingRow } from '../ui/TrackingView';
-import type { VisionPacket } from '../vision/types';
-import { VisionClient } from '../vision/VisionClient';
+import type { FacePacket, HandPacket } from '../vision/types';
+import { VisionClient, defaultHandWorkers, type VisionOptions } from '../vision/VisionClient';
 import { config } from './config';
 import { FramePacer } from './FramePacer';
 import { QualityManager, type QualityDecision } from './QualityManager';
@@ -58,8 +58,12 @@ export class App {
   /** Body skeleton toggle in the tracking view (B). */
   private bodyEnabled = true;
   private mode: Mode = 'intro';
-  private pending: VisionPacket | null = null;
-  private lastPacketAt = 0;
+  /** Hand results since the last frame (two hand workers can finish out of order). */
+  private handQueue: HandPacket[] = [];
+  private lastHandCapture = Number.NEGATIVE_INFINITY;
+  private lastHandPacketAt = 0;
+  private pendingFace: FacePacket | null = null;
+  private lastFacePacketAt = 0;
   private readonly handEvents: HandEvent[] = [];
   private readonly twoEvents: TwoHandEvent[] = [];
   private readonly faceEvents: FaceEvent[] = [];
@@ -70,11 +74,17 @@ export class App {
   private substeps = 0;
   private awakened = false;
   private cameraStartedAt = 0;
-  private flags = { pinched: false, blinked: false, sawHands: false, handsMissingSince: 0, openedTracking: false };
+  /**
+   * Engine actions from keys, run right after the next engine update: update()
+   * starts by clearing the frame's events and one-shot signals, so calling the
+   * engine between frames would lose the sound, the toast and the burst.
+   */
+  private readonly deferred: Array<() => void> = [];
+  private flags = { pinched: false, tore: false, fisted: false, blinked: false, sawHands: false, handsMissingSince: 0, openedTracking: false };
   private uiHidden = false;
   private running = false;
   /** Test overrides from the URL: ?cpu forces the CPU vision delegate, ?dpr=<n> caps the pixel ratio. */
-  private preferGpu = true;
+  private visionOptions: VisionOptions = { gpu: false, handWorkers: defaultHandWorkers() };
   private dprCap = Infinity;
 
   constructor(root: HTMLElement) {
@@ -111,7 +121,12 @@ export class App {
   async start(): Promise<void> {
     const params = new URLSearchParams(location.search);
     const forceWebGL = params.has('webgl');
-    this.preferGpu = !params.has('cpu');
+    // Tracking runs on the CPU by default (see VisionClient); ?gpu tries the GPU
+    // delegate, ?hands=1 uses a single hand worker.
+    this.visionOptions = {
+      gpu: params.has('gpu'),
+      handWorkers: params.has('hands') ? Number(params.get('hands')) || 1 : defaultHandWorkers(),
+    };
     if (params.has('dpr')) this.dprCap = Number(params.get('dpr')) || Infinity;
     try {
       this.stage = await Stage.create(this.canvas, { forceWebGL, tier: 'high' });
@@ -141,7 +156,8 @@ export class App {
       if (!document.hidden) this.vision.submit(video, captureTime);
     });
     this.vision.onResult = (packet) => {
-      this.pending = packet;
+      if (packet.kind === 'hands') this.handQueue.push(packet);
+      else this.pendingFace = packet;
     };
     probeCapabilities()
       .then((caps) => this.debug.setCapabilities(caps))
@@ -164,7 +180,7 @@ export class App {
     }
     this.intro.setBusy(true, 'Loading the hand and face models (first time only takes a few seconds)…');
     try {
-      if (this.vision.status !== 'ready') await this.vision.init(this.preferGpu);
+      if (this.vision.status !== 'ready') await this.vision.init(this.visionOptions);
     } catch (err) {
       this.camera.stop();
       this.intro.setError(`Tracking could not start: ${err instanceof Error ? err.message : String(err)}. You can still use mouse mode.`);
@@ -203,7 +219,7 @@ export class App {
     }
     try {
       await this.camera.start();
-      if (this.vision.status !== 'ready') await this.vision.init(this.preferGpu);
+      if (this.vision.status !== 'ready') await this.vision.init(this.visionOptions);
       this.mode = 'camera';
       this.cameraStartedAt = performance.now();
       this.hud.toast('Camera on');
@@ -288,6 +304,7 @@ export class App {
 
   private reset(): void {
     this.engine.reset();
+    this.body.mergeAll();
     this.face.recenter();
     this.hud.toast('Reset · head pose re-centred');
   }
@@ -328,10 +345,11 @@ export class App {
     if ((e.key === ' ' || e.key === 'Enter') && target?.tagName === 'BUTTON') return;
     const k = e.key.toLowerCase();
     const actions: Record<string, () => void> = {
-      ' ': () => this.engine.triggerShockwave(),
-      m: () => this.engine.nextMaterial(),
-      d: () => this.engine.toggleDisintegrate(),
-      n: () => this.engine.toggleMood(),
+      ' ': () => this.deferred.push(() => this.engine.triggerShockwave()),
+      f: () => this.deferred.push(() => this.engine.burstBlob()),
+      m: () => this.deferred.push(() => this.engine.nextMaterial()),
+      d: () => this.deferred.push(() => this.engine.toggleDisintegrate()),
+      n: () => this.deferred.push(() => this.engine.toggleMood()),
       c: () => this.openCalibration(),
       g: () => this.debug.toggle(),
       q: () => this.applyQuality(this.quality.cycle()),
@@ -368,8 +386,11 @@ export class App {
       console.error('[frame]', err);
     }
     if (!this.quality || this.tracking.visible) return;
+    // The tracking workers' first inferences (WASM warm-up) stall a few frames
+    // when the camera starts; don't let that one-off lower quality for good.
+    const warmingUp = this.mode === 'camera' && now - this.cameraStartedAt < 4000;
     const tracking = this.mode === 'camera' && this.camera.active && this.vision.stats.received > 10;
-    this.applyQuality(this.quality.sample(interval, dt, tracking ? this.vision.stats.inferenceMs : 0));
+    if (!warmingUp) this.applyQuality(this.quality.sample(interval, dt, tracking ? this.vision.stats.inferenceMs : 0));
     if (import.meta.env.DEV && now - this.perfLogAt > 5000) {
       this.perfLogAt = now;
       this.logPerf();
@@ -388,11 +409,21 @@ export class App {
     if (live) {
       parts.push(
         `camera ${this.camera.width}×${this.camera.height} @ ${fmt(this.camera.fps, 0)} fps`,
-        `vision ${this.vision.delegate ?? '—'} ${fmt(v.rate, 1)}/s, infer ${fmt(v.inferenceMs, 0)} ms, latency ${fmt(v.latencyMs, 0)} ms, dropped ${v.dropped}, lost ${v.lost}`,
+        `vision ${this.vision.delegate ?? '—'} ×${this.vision.workers.hands}+${this.vision.workers.face} · hands ${fmt(v.rate, 1)}/s, ${fmt(v.inferenceMs, 0)} ms, latency ${fmt(v.latencyMs, 0)} ms · face ${fmt(v.face.rate, 1)}/s, ${fmt(v.timings.face, 0)} ms${this.vision.poseStatus === 'on' ? ` + body ${fmt(v.timings.pose, 0)} ms` : ''}, latency ${fmt(v.face.latencyMs, 0)} ms · dropped ${v.dropped}, lost ${v.lost}`,
         `hands L ${fmt(this.hands.left.state.confidence, 1)} R ${fmt(this.hands.right.state.confidence, 1)}, face ${fmt(this.face.state.confidence, 1)}`,
       );
     }
     console.info(`[perf] ${parts.join(' · ')}`);
+  }
+
+  /** Queued hand results in capture order, without any older than one already applied. */
+  private takeHandPackets(): HandPacket[] {
+    if (!this.handQueue.length) return this.handQueue;
+    const last = this.lastHandCapture;
+    const out = this.handQueue.filter((p) => p.captureTime > last).sort((a, b) => a.captureTime - b.captureTime);
+    this.handQueue = [];
+    if (out.length) this.lastHandCapture = out[out.length - 1]!.captureTime;
+    return out;
   }
 
   private step(now: number, dt: number): void {
@@ -402,36 +433,49 @@ export class App {
     this.pointerSignals.length = 0;
     const aspect = this.camera.width > 0 ? this.camera.width / Math.max(1, this.camera.height) : 4 / 3;
 
-    const packet = this.pending;
-    this.pending = null;
-    if (packet) {
+    this.vision.tick(now);
+    // Hands: every result since the last frame, in capture order, so the
+    // filters and gesture detectors see each sample.
+    const handPackets = this.takeHandPackets();
+    for (const packet of handPackets) {
       const t = packet.captureTime;
-      this.lastPacketAt = now;
+      this.lastHandPacketAt = now;
       this.hands.update(packet.hands, t, aspect, this.handEvents);
-      this.face.update(packet.face, t, aspect, this.faceEvents);
       this.two.update(this.hands.left.state, this.hands.right.state, t, this.twoEvents);
-      this.gaze.update(this.face.state.features, this.face.state.confidence, this.face.blink.bothClosed, t);
-      if (packet.poseRan) {
-        this.poseLandmarks = packet.pose?.landmarks ?? null;
-        this.poseAt = now;
-      } else if (now - this.poseAt > 500) {
-        this.poseLandmarks = null;
-      }
       if (this.handCal) {
         this.handCal.update(packet.hands, t, aspect);
         if (this.handCal.step === 'done' && this.handCal.result && this.hands.calibration !== this.handCal.result) {
           this.setHandCalibration(this.handCal.result);
         }
       }
-    } else {
+    }
+    if (!handPackets.length) {
       // Compare against the capture clock, not wall time: packets arrive
       // latencyMs after capture, and the hold window is measured in capture time.
       this.hands.tick(now - this.vision.stats.latencyMs, this.handEvents);
-      if (now - this.lastPacketAt > 300) {
-        this.face.update(null, now, aspect, this.faceEvents);
-        this.gaze.update(null, 0, false, now);
-        this.two.update(this.hands.left.state, this.hands.right.state, now, this.twoEvents);
+      if (now - this.lastHandPacketAt > 300) this.two.update(this.hands.left.state, this.hands.right.state, now, this.twoEvents);
+    }
+    // Between results, carry each hand forward along its motion so the organism
+    // follows at the display rate and part of the tracking delay is hidden.
+    if (this.mode === 'camera') this.hands.extrapolate(now);
+
+    // Face (and body) on their own worker and clock.
+    const facePacket = this.pendingFace;
+    this.pendingFace = null;
+    if (facePacket) {
+      const t = facePacket.captureTime;
+      this.lastFacePacketAt = now;
+      this.face.update(facePacket.face, t, aspect, this.faceEvents);
+      this.gaze.update(this.face.state.features, this.face.state.confidence, this.face.blink.bothClosed, t);
+      if (facePacket.poseRan) {
+        this.poseLandmarks = facePacket.pose?.landmarks ?? null;
+        this.poseAt = now;
+      } else if (now - this.poseAt > 500) {
+        this.poseLandmarks = null;
       }
+    } else if (now - this.lastFacePacketAt > 300) {
+      this.face.update(null, now, aspect, this.faceEvents);
+      this.gaze.update(null, 0, false, now);
     }
 
     this.pointer.update(now);
@@ -459,7 +503,10 @@ export class App {
       faceEvents: this.faceEvents,
       pointerSignals: this.pointerSignals,
     });
+    for (const fn of this.deferred) fn();
+    this.deferred.length = 0;
     this.substeps = this.body.step(dt, this.engine.state);
+    this.engine.handleBodyEvents(this.body.events, this.stage.view);
     // The tracking view covers the screen: pause the organism's GPU work so
     // tracking gets the whole GPU and the readings reflect it.
     if (!this.tracking.visible) {
@@ -527,6 +574,7 @@ export class App {
         if (e.fast) T.fire('fast-pinch', 'FAST PINCH', now, side(e.side));
       } else if (e.type === 'push') T.fire('push', 'PUSH', now, side(e.side));
       else if (e.type === 'flick') T.fire('flick', 'FLICK', now, side(e.side));
+      else if (e.type === 'fist') T.fire('fist', `FIST · ${side(e.side).toUpperCase()}`, now, side(e.side));
     }
     for (const e of this.twoEvents) {
       if (e.type === 'clap') T.fire('clap', 'CLAP', now);
@@ -544,6 +592,9 @@ export class App {
       else if (e.type === 'reconstruct') T.fire('reconstruct', 'REBUILD', now);
       else if (e.type === 'material') T.fire('material', e.name.toUpperCase(), now, e.name);
       else if (e.type === 'mood') T.fire('mood', e.value > 0.5 ? 'NIGHT' : 'STUDIO', now, e.value > 0.5 ? 'night' : 'studio');
+      else if (e.type === 'tear') T.fire('split', 'SPLIT', now);
+      else if (e.type === 'merge') T.fire('merge', 'MERGE', now);
+      else if (e.type === 'blob-burst') T.fire('blob-burst', 'BURST INTO DROPLETS', now);
     }
   }
 
@@ -579,7 +630,7 @@ export class App {
       return val(`${s.side}-pinch`, name, `${s.pinch.toFixed(2)}${s.pinching ? ' · pinching' : ''}`, 'ok', { value: s.pinch, min: 0, max: 1.4, marks: [tun.pinchEnter, tun.pinchExit] });
     };
     const camState: RowState = cam.status === 'active' ? 'ok' : cam.status === 'denied' || cam.status === 'error' || cam.status === 'unavailable' ? 'bad' : 'off';
-    const trackState: RowState = !v.received ? 'off' : v.rate > 12 && v.inferenceMs < 80 ? 'ok' : v.rate > 6 ? 'warn' : 'bad';
+    const trackState: RowState = !v.received ? 'off' : v.rate > 20 && v.latencyMs < 90 ? 'ok' : v.rate > 10 ? 'warn' : 'bad';
     const delayState: RowState = !v.received ? 'off' : v.latencyMs < 100 ? 'ok' : v.latencyMs < 180 ? 'warn' : 'bad';
     const deg = (r: number): string => `${Math.round((r * 180) / Math.PI)}°`;
     const faceOn = live && F.present;
@@ -602,8 +653,9 @@ export class App {
         title: 'System',
         rows: [
           val('camera', 'Camera', live ? `${cam.width}×${cam.height} · ${Math.round(cam.fps)} fps` : cam.status, camState),
-          val('vision', 'Tracking speed', v.received ? `${this.vision.delegate ?? '—'} · ${v.rate.toFixed(0)} updates/s · ${v.inferenceMs.toFixed(0)} ms` : this.vision.status, trackState),
-          val('delay', 'Delay', v.received ? `${v.latencyMs.toFixed(0)} ms camera → result` : '—', delayState),
+          val('vision', 'Hand tracking', v.received ? `${v.rate.toFixed(0)}/s · ${v.inferenceMs.toFixed(0)} ms · ${this.vision.workers.hands} ${this.vision.delegate ?? ''} workers` : this.vision.status, trackState),
+          val('face-rate', 'Face tracking', v.face.received ? `${v.face.rate.toFixed(0)}/s · ${v.timings.face.toFixed(0)} ms` : this.vision.status, !v.face.received ? 'off' : v.face.rate > 15 ? 'ok' : 'warn'),
+          val('delay', 'Delay', v.received ? `hands ${v.latencyMs.toFixed(0)} ms · face ${v.face.latencyMs.toFixed(0)} ms` : '—', delayState),
           bodyRow(),
         ],
       },
@@ -619,6 +671,7 @@ export class App {
           ev('fast-pinch', 'Fast pinch', 'Snap thumb and index shut'),
           ev('push', 'Push', 'Open palm, push toward the camera'),
           ev('flick', 'Flick', 'Whip a hand sideways'),
+          ev('fist', 'Fist', 'Open your hand, then close it fast'),
         ],
       },
       {
@@ -661,6 +714,10 @@ export class App {
       {
         title: 'Combos and results',
         rows: [
+          val('droplets', 'Droplets', this.body.droplets ? `${this.body.droplets} split off` : 'all merged', this.body.droplets ? 'ok' : 'off', { value: this.body.droplets, min: 0, max: LOBE_COUNT - 1 }),
+          ev('split', 'Split off a droplet', 'Pinch, then pull far'),
+          ev('merge', 'Droplet merges back', 'Let go: it drifts home, or drop it on the body'),
+          ev('blob-burst', 'Burst into droplets', 'Fist, or press F'),
           ev('disintegrate', 'Disintegrate', 'Blink, then burst both hands apart'),
           ev('reconstruct', 'Rebuild', 'Clap or long blink after disintegrating'),
           ev('material', 'Material change', 'Double blink'),
@@ -673,8 +730,10 @@ export class App {
           val(
             'hand-cal',
             'Hands',
-            hc ? `pinch ${hc.pinchEnter.toFixed(2)} / ${hc.pinchExit.toFixed(2)} · ${hc.reach ? 'reach set' : 'full frame'} · labels ${hc.swapLabels ? 'mirrored' : 'direct'}` : 'not calibrated · press K',
-            hc ? 'ok' : 'warn',
+            hc
+              ? `${hc.pinchMeasured ? `pinch ${hc.pinchEnter.toFixed(2)} / ${hc.pinchExit.toFixed(2)}` : 'pinch default (press K to measure)'} · ${hc.reach ? 'reach set' : 'full frame'} · labels ${hc.swapLabels ? 'mirrored' : 'direct'}`
+              : 'not calibrated · press K',
+            hc?.pinchMeasured ? 'ok' : 'warn',
           ),
           val('gaze-cal', 'Gaze', G.calibrated ? 'calibrated' : 'not calibrated · press C', G.calibrated ? 'ok' : 'warn'),
         ],
@@ -690,7 +749,9 @@ export class App {
       else if (e.type === 'reconstruct') this.hud.toast('Reconstructing');
       else if (e.type === 'mood') this.hud.toast(e.value > 0.5 ? 'Night' : 'Studio');
       if (e.type === 'pinch' && e.side !== 'pointer') this.flags.pinched = true;
+      if (e.type === 'tear') this.flags.tore = true;
     }
+    if (this.handEvents.some((e) => e.type === 'fist')) this.flags.fisted = true;
     if (this.faceEvents.some((e) => e.type === 'blink')) this.flags.blinked = true;
     const handsNow = this.hands.left.state.present || this.hands.right.state.present;
     if (handsNow) {
@@ -727,7 +788,7 @@ export class App {
   private guidance(now: number, live: boolean): string {
     if (this.mode === 'camera' && !this.awakened) return 'Step into the camera’s view to wake it';
     if (this.engine.disintegrated) return 'Clap, or close your eyes for a moment, to rebuild it';
-    if (this.mode === 'mouse') return 'Move to attract · drag to grab and stretch · scroll to expand · double-click for a shockwave';
+    if (this.mode === 'mouse') return 'Move to attract · drag to stretch, drag far to tear off a droplet · F to burst · scroll to expand · double-click for a shockwave';
     if (this.vision.status === 'loading') return 'Loading tracking models…';
     if (!live) return cam(this.camera.status);
     const handsNow = this.hands.left.state.present || this.hands.right.state.present;
@@ -735,6 +796,8 @@ export class App {
     if (!handsNow && this.flags.handsMissingSince && now - this.flags.handsMissingSince > 2500) return 'Raise a hand: it leans toward you';
     if (!this.flags.openedTracking && !this.hands.calibration) return 'Press T to see exactly what is tracked, and K to calibrate your hands';
     if (handsNow && !this.flags.pinched) return 'Pinch thumb and index finger to grab the surface, then pull';
+    if (handsNow && !this.flags.tore) return 'Pinch and keep pulling: pull far enough and a droplet tears off';
+    if (handsNow && !this.flags.fisted) return 'Open your hand, then snap it shut into a fist to burst it apart';
     if (!this.flags.blinked && this.face.state.present) return 'Blink deliberately to send a shockwave';
     if (!this.gaze.state.calibrated && now - this.cameraStartedAt > 30000) return 'Press C to calibrate your gaze for precise attraction';
     return '';
@@ -790,10 +853,9 @@ export class App {
         'Vision',
         [
           ['Status', this.vision.status],
-          ['Delegate', this.vision.delegate ?? '—'],
-          ['Results/s', v.received ? fmt(v.rate, 1) : '—'],
-          ['Inference', v.received ? fmt(v.inferenceMs, 1, ' ms') : '—'],
-          ['Capture→result', v.received ? fmt(v.latencyMs, 1, ' ms') : '—'],
+          ['Workers', this.vision.delegate ? `${this.vision.delegate} · ${this.vision.workers.hands} hands + ${this.vision.workers.face} face` : '—'],
+          ['Hands', v.received ? `${fmt(v.rate, 1)}/s · ${fmt(v.inferenceMs, 0, ' ms')} · ${fmt(v.latencyMs, 0, ' ms')} capture→result` : '—'],
+          ['Face', v.face.received ? `${fmt(v.face.rate, 1)}/s · ${fmt(v.timings.face, 0, ' ms')} · ${fmt(v.face.latencyMs, 0, ' ms')} capture→result` : '—'],
           ['Dropped (busy)', String(v.dropped)],
           ['Lost', String(v.lost)],
         ],

@@ -1,19 +1,23 @@
 /// <reference lib="webworker" />
-// Runs MediaPipe hand and face landmarking off the main thread. The main
-// thread sends one ImageBitmap at a time (latest-frame policy: it never queues
-// a second frame while one is in flight), and gets compact typed arrays back.
-// Nothing here touches the network except loading the local model files.
+// Runs MediaPipe landmarking off the main thread. Each worker has one job (its
+// role): 'hands' runs the hand model; 'face' runs the face model, plus the body
+// model while the tracking view asks for it. The main thread runs several of
+// these side by side (see VisionClient) and sends each one ImageBitmap at a time
+// (latest-frame policy: never a second frame while one is in flight); results
+// come back as compact typed arrays. Nothing here touches the network except
+// loading the local model files.
 
 import { FaceLandmarker, HandLandmarker, PoseLandmarker, type FaceLandmarkerResult, type HandLandmarkerResult, type PoseLandmarkerResult } from '@mediapipe/tasks-vision';
 import { BLENDSHAPES, FACE_LANDMARK_COUNT, HAND_LANDMARK_COUNT, POSE_LANDMARK_COUNT } from './landmarks';
-import type { Delegate, RawFace, RawHand, RawPose, VisionAssets, VisionPacket, WorkerIn, WorkerOut } from './types';
+import type { Delegate, FacePacket, HandPacket, RawFace, RawHand, RawPose, VisionAssets, WorkerIn, WorkerOut, WorkerRole } from './types';
 
 declare const self: DedicatedWorkerGlobalScope;
 
+let role: WorkerRole = 'hands';
 let hands: HandLandmarker | null = null;
 let face: FaceLandmarker | null = null;
 // The body model is optional: loaded the first time the tracking view asks for
-// it, and run only while it is enabled.
+// it, and run only while it is enabled (face worker only).
 let pose: PoseLandmarker | null = null;
 let poseWanted = false;
 let poseLoading = false;
@@ -40,22 +44,24 @@ async function ensureModuleFactory(loaderPath: string): Promise<void> {
   if (mod.default) g.ModuleFactory = mod.default;
 }
 
+const fileset = (a: VisionAssets): { wasmLoaderPath: string; wasmBinaryPath: string } => ({ wasmLoaderPath: a.wasmLoaderPath, wasmBinaryPath: a.wasmBinaryPath });
+// The GPU delegate needs a WebGL context; in a worker that has to be an OffscreenCanvas.
+const canvasFor = (delegate: Delegate): OffscreenCanvas | undefined => (delegate === 'GPU' ? new OffscreenCanvas(1, 1) : undefined);
+
 async function create(assets: VisionAssets, delegate: Delegate): Promise<void> {
   await ensureModuleFactory(assets.wasmLoaderPath);
-  const fileset = { wasmLoaderPath: assets.wasmLoaderPath, wasmBinaryPath: assets.wasmBinaryPath };
-  // The GPU delegate needs a WebGL context; in a worker that has to be an OffscreenCanvas.
-  const canvas = (): OffscreenCanvas | undefined => (delegate === 'GPU' ? new OffscreenCanvas(1, 1) : undefined);
-  const [h, f] = await Promise.all([
-    HandLandmarker.createFromOptions(fileset, {
+  if (role === 'hands') {
+    hands = await HandLandmarker.createFromOptions(fileset(assets), {
       baseOptions: { modelAssetPath: assets.handModelPath, delegate },
       runningMode: 'VIDEO',
       numHands: 2,
       minHandDetectionConfidence: 0.6,
       minHandPresenceConfidence: 0.5,
       minTrackingConfidence: 0.5,
-      canvas: canvas(),
-    }),
-    FaceLandmarker.createFromOptions(fileset, {
+      canvas: canvasFor(delegate),
+    });
+  } else {
+    face = await FaceLandmarker.createFromOptions(fileset(assets), {
       baseOptions: { modelAssetPath: assets.faceModelPath, delegate },
       runningMode: 'VIDEO',
       numFaces: 1,
@@ -64,14 +70,13 @@ async function create(assets: VisionAssets, delegate: Delegate): Promise<void> {
       minTrackingConfidence: 0.5,
       outputFaceBlendshapes: true,
       outputFacialTransformationMatrixes: true,
-      canvas: canvas(),
-    }),
-  ]);
-  hands = h;
-  face = f;
+      canvas: canvasFor(delegate),
+    });
+  }
 }
 
-async function init(assets: VisionAssets, preferGpu: boolean): Promise<void> {
+async function init(r: WorkerRole, assets: VisionAssets, preferGpu: boolean): Promise<void> {
+  role = r;
   let delegate: Delegate = preferGpu && typeof OffscreenCanvas !== 'undefined' ? 'GPU' : 'CPU';
   try {
     await create(assets, delegate);
@@ -91,23 +96,20 @@ async function init(assets: VisionAssets, preferGpu: boolean): Promise<void> {
 
 async function createPose(assets: VisionAssets, delegate: Delegate): Promise<PoseLandmarker> {
   await ensureModuleFactory(assets.wasmLoaderPath);
-  return PoseLandmarker.createFromOptions(
-    { wasmLoaderPath: assets.wasmLoaderPath, wasmBinaryPath: assets.wasmBinaryPath },
-    {
-      baseOptions: { modelAssetPath: assets.poseModelPath, delegate },
-      runningMode: 'VIDEO',
-      numPoses: 1,
-      minPoseDetectionConfidence: 0.5,
-      minPosePresenceConfidence: 0.5,
-      minTrackingConfidence: 0.5,
-      outputSegmentationMasks: false,
-      canvas: delegate === 'GPU' ? new OffscreenCanvas(1, 1) : undefined,
-    },
-  );
+  return PoseLandmarker.createFromOptions(fileset(assets), {
+    baseOptions: { modelAssetPath: assets.poseModelPath, delegate },
+    runningMode: 'VIDEO',
+    numPoses: 1,
+    minPoseDetectionConfidence: 0.5,
+    minPosePresenceConfidence: 0.5,
+    minTrackingConfidence: 0.5,
+    outputSegmentationMasks: false,
+    canvas: canvasFor(delegate),
+  });
 }
 
 async function loadPose(): Promise<void> {
-  if (pose || poseLoading || !assetsInUse) return;
+  if (role !== 'face' || pose || poseLoading || !assetsInUse) return;
   poseLoading = true;
   post({ type: 'pose-status', status: 'loading' });
   try {
@@ -127,6 +129,7 @@ async function loadPose(): Promise<void> {
 
 function setPose(enabled: boolean): void {
   poseWanted = enabled;
+  if (!ready) return;
   if (enabled && !pose) {
     void loadPose();
     return;
@@ -159,8 +162,19 @@ function convertHands(r: HandLandmarkerResult): RawHand[] {
       arr[j * 3 + 1] = p.y;
       arr[j * 3 + 2] = p.z;
     }
+    const wl = r.worldLandmarks[i];
+    let world: Float32Array | undefined;
+    if (wl && wl.length >= HAND_LANDMARK_COUNT) {
+      world = new Float32Array(HAND_LANDMARK_COUNT * 3);
+      for (let j = 0; j < HAND_LANDMARK_COUNT; j++) {
+        const p = wl[j]!;
+        world[j * 3] = p.x;
+        world[j * 3 + 1] = p.y;
+        world[j * 3 + 2] = p.z;
+      }
+    }
     const cat = r.handedness[i]?.[0];
-    out.push({ landmarks: arr, label: cat?.categoryName === 'Left' ? 'Left' : 'Right', score: cat?.score ?? 0 });
+    out.push({ landmarks: arr, world, label: cat?.categoryName === 'Left' ? 'Left' : 'Right', score: cat?.score ?? 0 });
   });
   return out;
 }
@@ -184,9 +198,52 @@ function convertFace(r: FaceLandmarkerResult): RawFace | null {
   return { landmarks, blendshapes, matrix };
 }
 
+function processHands(bitmap: ImageBitmap, frameId: number, captureTime: number, ts: number): void {
+  const t0 = performance.now();
+  const result = convertHands(hands!.detectForVideo(bitmap, ts));
+  const packet: HandPacket = { kind: 'hands', frameId, captureTime, inferenceMs: performance.now() - t0, width: bitmap.width, height: bitmap.height, hands: result };
+  const transfer: Transferable[] = [];
+  for (const h of result) {
+    transfer.push(h.landmarks.buffer);
+    if (h.world) transfer.push(h.world.buffer);
+  }
+  post({ type: 'result', packet }, transfer);
+}
+
+function processFace(bitmap: ImageBitmap, frameId: number, captureTime: number, ts: number): void {
+  const t0 = performance.now();
+  const fr = convertFace(face!.detectForVideo(bitmap, ts));
+  const t1 = performance.now();
+  // Every other frame: a body moves slower than a face, and this halves the
+  // body model's cost to face tracking.
+  const runPose = poseWanted && pose !== null && poseTick++ % 2 === 0;
+  const pr = runPose ? convertPose(pose!.detectForVideo(bitmap, ts)) : null;
+  const t2 = performance.now();
+  const packet: FacePacket = {
+    kind: 'face',
+    frameId,
+    captureTime,
+    inferenceMs: t2 - t0,
+    faceMs: t1 - t0,
+    poseMs: runPose ? t2 - t1 : 0,
+    width: bitmap.width,
+    height: bitmap.height,
+    face: fr,
+    poseRan: runPose,
+    pose: pr,
+  };
+  const transfer: Transferable[] = [];
+  if (fr) {
+    transfer.push(fr.landmarks.buffer, fr.blendshapes.buffer);
+    if (fr.matrix) transfer.push(fr.matrix.buffer);
+  }
+  if (pr) transfer.push(pr.landmarks.buffer);
+  post({ type: 'result', packet }, transfer);
+}
+
 function process(msg: Extract<WorkerIn, { type: 'frame' }>): void {
   const { bitmap, frameId, captureTime } = msg;
-  if (!ready || busy || !hands || !face) {
+  if (!ready || busy || (role === 'hands' ? !hands : !face)) {
     bitmap.close();
     post({ type: 'skipped', frameId });
     return;
@@ -196,31 +253,8 @@ function process(msg: Extract<WorkerIn, { type: 'frame' }>): void {
     // MediaPipe requires strictly increasing timestamps per task.
     const ts = Math.max(lastTimestamp + 1, Math.round(captureTime));
     lastTimestamp = ts;
-    const t0 = performance.now();
-    const hr = hands.detectForVideo(bitmap, ts);
-    const fr = face.detectForVideo(bitmap, ts);
-    // Every other frame: a body moves slower than fingers, and this halves the
-    // body model's cost to hand and face tracking.
-    const runPose = poseWanted && pose !== null && poseTick++ % 2 === 0;
-    const pr = runPose ? pose!.detectForVideo(bitmap, ts) : null;
-    const packet: VisionPacket = {
-      frameId,
-      captureTime,
-      inferenceMs: performance.now() - t0,
-      width: bitmap.width,
-      height: bitmap.height,
-      hands: convertHands(hr),
-      face: convertFace(fr),
-      poseRan: runPose,
-      pose: pr ? convertPose(pr) : null,
-    };
-    const transfer: Transferable[] = packet.hands.map((h) => h.landmarks.buffer);
-    if (packet.face) {
-      transfer.push(packet.face.landmarks.buffer, packet.face.blendshapes.buffer);
-      if (packet.face.matrix) transfer.push(packet.face.matrix.buffer);
-    }
-    if (packet.pose) transfer.push(packet.pose.landmarks.buffer);
-    post({ type: 'result', packet }, transfer);
+    if (role === 'hands') processHands(bitmap, frameId, captureTime, ts);
+    else processFace(bitmap, frameId, captureTime, ts);
   } catch (err) {
     post({ type: 'error', message: err instanceof Error ? err.message : String(err), fatal: false });
   } finally {
@@ -247,7 +281,7 @@ self.onmessage = (e: MessageEvent<WorkerIn>): void => {
   const msg = e.data;
   switch (msg.type) {
     case 'init':
-      init(msg.assets, msg.preferGpu).catch((err: unknown) => {
+      init(msg.role, msg.assets, msg.preferGpu).catch((err: unknown) => {
         post({ type: 'error', message: err instanceof Error ? err.message : String(err), fatal: true });
       });
       break;

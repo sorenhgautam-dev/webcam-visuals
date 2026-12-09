@@ -6,7 +6,7 @@ Only choices that were weighed. Exact versions live in `package.json` and `packa
 ## Architecture
 
 ```
-camera (rVFC) ──ImageBitmap──▶ vision worker (MediaPipe hand + face, GPU delegate)
+camera (rVFC) ──ImageBitmap──▶ vision workers: 2 × hands (alternate frames), 1 × face + pose (CPU)
                                    │ typed arrays, capture timestamps
                                    ▼
 main thread: input conditioning (One Euro, blink FSM, gaze model, gestures)
@@ -16,8 +16,9 @@ main thread: input conditioning (One Euro, blink FSM, gaze model, gestures)
           ──▶ AudioEngine (worklet + Web Audio graph)
 ```
 
-Rendering never waits for inference: the worker answers asynchronously and each frame consumes the newest
-result. Only one camera frame is in flight at a time; frames that arrive meanwhile are skipped, not queued.
+Rendering never waits for inference: the workers answer asynchronously and each frame consumes the newest
+results. Each worker has at most one camera frame in flight; a frame no worker is free for is skipped, not
+queued.
 
 ## Decided
 
@@ -34,20 +35,23 @@ result. Only one camera frame is in flight at a time; frames that arrive meanwhi
    GPU→CPU readback for audio and UI. The fluid (128² velocity, 256² dye, 20 Jacobi iterations) and 16 000
    particles run on the GPU, and nothing is ever read back.
 5. **Tracking: `@mediapipe/tasks-vision` in a module worker.** The package's `vision_wasm_module_internal` loader
-   works in a module worker: its `importScripts` attempt fails and it falls back to `import()` (hands-on). The GPU
-   delegate gets its own `OffscreenCanvas` and falls back to CPU if that fails. Handedness labels assume a mirrored
-   image, so raw frames swap them (`config.hands.swapLabels`).
+   works in a module worker: its `importScripts` attempt fails and it falls back to `import()` (hands-on). Models
+   run on the CPU (XNNPACK) by default; `?gpu` gives each worker the GPU delegate on its own `OffscreenCanvas`,
+   falling back to CPU if that fails (see 15). Handedness labels assume a mirrored image, so raw frames swap them
+   (`config.hands.swapLabels`).
 6. **Models and WASM are served from this project.** No CDN at runtime (SPEC acceptance 6).
 7. **The body skeleton is for the tracking view only.** No gesture uses it, so the pose model (lite) loads the
-   first time the view opens and runs only while it is open, on every other frame. Running it on every frame cut
-   tracking from ~14 to ~10 results/s (hands-on); every other frame keeps 14–18. `B` turns it off. MediaPipe
+   first time the view opens and runs only while it is open, in the face worker on every other face frame, so
+   the hand workers never wait for it. (In the single-worker design, running it on every frame cut tracking from
+   ~14 to ~10 results/s, hands-on.) `B` turns it off. MediaPipe
    clears its global `ModuleFactory` after creating each model, and a module worker's cached `import()` never
    restores it, so the worker restores it from the loader's export before creating another model.
 8. **Gestures derived from landmarks, not GestureRecognizer.** That is one model fewer, and pinch, push and roll
    need continuous values anyway.
-9. **Signal conditioning.** One Euro filters on every continuous signal. Hand-position `beta` is large (0.8 per
-   screen-width per second): with the original 0.04, the filtered distance lagged a real clap by about 330 ms. Fast
-   events (claps) use unfiltered palm positions. Tracking loss holds for 160 ms, then fades confidence over 350 ms.
+9. **Signal conditioning.** One Euro filters on every continuous signal. Hand-position `beta` is large (14 per
+   screen-width per second; see 16): with the original 0.04, the filtered distance lagged a real clap by about
+   330 ms. Fast events (claps) use unfiltered palm positions. Tracking loss holds for 160 ms, then fades
+   confidence over 350 ms.
 10. **Audio: AudioWorklet modal synthesis plus a small Web Audio graph.** Struck-metal events come from damped
    resonators with inharmonic partials. A synthetic impulse response gives the room. No samples, no Tone.js.
 11. **Adaptive quality.** It watches the real frame interval. Sustained slow frames lower the render scale, then
@@ -62,6 +66,43 @@ result. Only one camera frame is in flight at a time; frames that arrive meanwhi
     high-refresh screens (`FramePacer`); and adaptive quality also steps down when tracking inference exceeds
     75 ms, ignoring tracking once a step fails to speed it up (slow for another reason). Result: 60 fps at pixel
     ratio 0.85–1 with tracking at 15–20 results/s and 45–60 ms. The tracking view pauses the organism entirely.
+    (Tracking now runs on the CPU in a worker pool; see 15 for current numbers.)
+14. **Droplets are lobes, culled per ray.** Segmentation reuses the 8 lobes: a detached lobe gets its own
+    physics (held, thrown, homing) and a narrow smooth-min, so no new SDF primitives are needed. Spreading them
+    across the screen made the raymarch bound cover every pixel and doubled frame time during a burst. Now each
+    pixel first intersects 12 small spheres (one per lobe, one per tendril, each padded for displacement) and is
+    discarded if it misses them all; the rest march only the span the spheres cover. Merge ripples are limited
+    to one per 0.6 s, since every active shockwave costs every pixel on every step.
+15. **A tracking worker pool on the CPU.** One worker running hands, face and pose in turn gave the hands
+    8–11 results/s at 67–219 ms. Now two hand workers take alternate camera frames and a third runs the face
+    (at most one frame per 30 ms) and, when the tracking view shows the body, pose on every other face frame.
+    The CPU (XNNPACK) delegate is the default because the GPU delegate competes with the renderer: hand inference
+    took 46–129 ms on the GPU against 44 ms on the CPU while rendering (hands-on). `?gpu` opts back in; `?hands=1`
+    uses one hand worker. The worker count is fixed at two because Brave randomises
+    `navigator.hardwareConcurrency`; sizing the pool from it gave a single hand worker here. The camera asks
+    for 60 fps. Hands-on,
+    synthetic camera, organism rendering at 60 fps: hands 30–33 results/s from a 30 fps camera (39–44 from
+    60 fps), inference 44–46 ms, about 51 ms from capture to result; face 30 results/s at 18 ms; a hand's movement reaches the position that drives the
+    organism 106–110 ms after the camera frame is drawn (206–218 ms before), fitted against a moving synthetic
+    hand; display scan-out not included.
+16. **Hand signals: 3D shape, prediction, honest speeds.**
+    - Pinch ratio and openness come from MediaPipe's world landmarks (metres), so a hand turned toward the camera
+      no longer reads as a fist or a pinch. Hand calibration storage is v2: a v1 calibration keeps its hand
+      label and reach, and its pinch thresholds return to defaults until `K` re-measures them.
+    - Between results each hand is carried forward along its recent motion by half the time since its frame
+      was captured, at most 60 ms ahead. More (gain 0.7–1.0) cut lag further but overshot a stopping hand by
+      55–140 px on a 1440 px screen, which reads as a fling.
+    - The One Euro filter took its derivative against the previous *filtered* value. That value lags, and the
+      lag divided by the sample interval made every speed read 1.5–2× high, and higher the more results arrived.
+      At 30 results/s an ordinary move fired about 20 flicks in 12 s and drifting closer counted as a push.
+      It now differentiates raw samples, as the reference implementation does, and reads the same speed at 15,
+      30 and 40 results/s (unit-tested).
+    - Thresholds were then set by simulating ordinary and deliberate gestures (minimum-jerk moves, landmark noise)
+      at 15, 30 and 40 results/s: flick 9 world units per second (an ordinary move peaks near 7, a quick swipe
+      passes 11), push 1.1 (drifting closer peaks near 0.7, a thrust passes 1.5), fast pinch −3.2 (a half-second
+      pinch peaks near −2.3, a 0.15 s snap passes −4.2). Hand-position filter 1.0 / 14: about 6% less lag than
+      before at the same jitter. Scalar `beta` 1.0 starts a pinch 40–57 ms after the fingers close (61–63 ms
+      before). The fluid splat gain went up 1.45× so the fluid's push stays as it was.
 
 ## TSL lessons (three.js r187)
 

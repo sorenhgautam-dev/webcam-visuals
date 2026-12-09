@@ -32,6 +32,16 @@ describe('OneEuroFilter', () => {
     expect(sd(out)).toBeLessThan(sd(raw) * 0.5);
   });
 
+  it('measures the true speed of a steady motion at any sample rate', () => {
+    // 0.4 units per second, sampled at 15, 30 and 60 per second. Differentiating
+    // against the lagging filtered value would read faster the higher the rate.
+    for (const hz of [15, 30, 60]) {
+      const f = new OneEuroFilter({ minCutoff: 1.2, beta: 6, dCutoff: 1 });
+      for (let i = 0; i <= hz * 3; i++) f.filter(0.4 * (i / hz), i / hz);
+      expect(f.velocity).toBeCloseTo(0.4, 2);
+    }
+  });
+
   it('reports the sign of the velocity and resets cleanly', () => {
     const f = new OneEuroFilter(params);
     for (let i = 0; i < 30; i++) f.filter(i * 0.1, i / 30);

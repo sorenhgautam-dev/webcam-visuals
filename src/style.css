@@ -663,7 +663,8 @@ kbd {
 
 .track__row {
   display: grid;
-  grid-template-columns: 0.6rem minmax(0, 1fr) auto;
+  /* Labels keep their width; a long value wraps instead of running into the label. */
+  grid-template-columns: 0.6rem auto minmax(0, 1fr);
   align-items: center;
   column-gap: 0.55rem;
   padding: 0.38rem 0;
@@ -690,6 +691,7 @@ kbd {
   font-size: 0.75rem;
   color: var(--mercury);
   text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .track__row[data-state='off'] .track__value {

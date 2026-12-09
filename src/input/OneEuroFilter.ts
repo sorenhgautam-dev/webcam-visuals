@@ -16,6 +16,8 @@ export class OneEuroFilter {
   private x: number | undefined;
   private dx = 0;
   private tPrev: number | undefined;
+  /** Previous raw sample. The derivative is taken against it, as in the reference implementation. */
+  private rawPrev = 0;
 
   constructor(private readonly params: OneEuroParams) {}
 
@@ -25,11 +27,15 @@ export class OneEuroFilter {
       this.x = value;
       this.dx = 0;
       this.tPrev = tSec;
+      this.rawPrev = value;
       return value;
     }
     const dt = Math.max(tSec - this.tPrev, 1e-4);
     this.tPrev = tSec;
-    const rawDx = (value - this.x) / dt;
+    // Not against the filtered value: that lags, and the lag divided by dt
+    // would make the speed read higher the more often samples arrive.
+    const rawDx = (value - this.rawPrev) / dt;
+    this.rawPrev = value;
     this.dx += alpha(dt, this.params.dCutoff) * (rawDx - this.dx);
     const cutoff = this.params.minCutoff + this.params.beta * Math.abs(this.dx);
     this.x += alpha(dt, cutoff) * (value - this.x);

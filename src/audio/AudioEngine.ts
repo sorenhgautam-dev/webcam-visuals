@@ -183,6 +183,17 @@ export class AudioEngine {
         case 'jaw-pulse':
           this.strike({ freq: noteFreq(0, -2), amp: 0.5 * e.strength, decay: 0.8, pan: 0, brightness: 0.2 });
           break;
+        case 'tear':
+          this.strike({ freq: noteFreq(7, 1), amp: 0.35, decay: 0.9, pan: e.pan, brightness: 1, ratios: GLASS });
+          this.strike({ freq: noteFreq(2, 0), amp: 0.25, decay: 0.4, pan: e.pan, brightness: 0.8 });
+          break;
+        case 'merge':
+          this.strike({ freq: noteFreq(Math.round((e.pan + 1) * 2), 0), amp: 0.22, decay: 1.4, pan: e.pan, brightness: 0.35, ratios: BELL });
+          break;
+        case 'blob-burst':
+          this.strike({ freq: noteFreq(0, -2), amp: 0.6 * e.strength, decay: 1.6, pan: 0, brightness: 0.3 });
+          [9, 7, 4, 2, 0].forEach((d, i) => setTimeout(() => this.strike({ freq: noteFreq(d, 1), amp: 0.24, decay: 1.0, pan: Math.sin(i * 2.4), brightness: 0.9, ratios: GLASS }), 30 + i * 40));
+          break;
         case 'mood':
           this.strike({ freq: noteFreq(e.value > 0.5 ? 3 : 0, -1), amp: 0.35, decay: 3.5, pan: 0, brightness: 0.4, ratios: BELL });
           break;

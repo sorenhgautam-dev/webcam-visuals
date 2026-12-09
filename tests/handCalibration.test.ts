@@ -55,11 +55,28 @@ describe('hand calibration measurements', () => {
   it('round-trips through storage and ignores malformed data', () => {
     const store = new Map<string, string>();
     const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) };
-    const c: HandCalibration = { version: 1, swapLabels: false, pinchEnter: 0.35, pinchExit: 0.5, reach: null, openRatio: 1, closedRatio: 0.1, createdAt: 1 };
+    const c: HandCalibration = { version: 2, swapLabels: false, pinchEnter: 0.35, pinchExit: 0.5, reach: null, openRatio: 1, closedRatio: 0.1, pinchMeasured: true, createdAt: 1 };
     saveHandCalibration(c, storage);
     expect(loadHandCalibration(storage)).toEqual(c);
-    store.set([...store.keys()][0]!, '{"version":1}');
+    store.set([...store.keys()][0]!, '{"version":2}');
     expect(loadHandCalibration(storage)).toBeNull();
+  });
+
+  it('migrates a v1 calibration: keeps labels and reach, resets the 2D pinch thresholds', () => {
+    const store = new Map<string, string>();
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) };
+    const reach = { u0: 0.2, u1: 0.8, v0: 0.1, v1: 0.9 };
+    store.set('chrome-god.hand-calibration.v1', JSON.stringify({ version: 1, swapLabels: false, pinchEnter: 0.2, pinchExit: 0.3, reach, openRatio: 1, closedRatio: 0.05, createdAt: 5 }));
+    const c = loadHandCalibration(storage)!;
+    expect(c.version).toBe(2);
+    expect(c.swapLabels).toBe(false);
+    expect(c.reach).toEqual(reach);
+    expect(c.pinchMeasured).toBe(false);
+    expect(c.pinchEnter).toBe(config.hands.pinchEnter);
+    // Saving writes v2 and drops the old key.
+    saveHandCalibration(c, storage);
+    expect(store.has('chrome-god.hand-calibration.v1')).toBe(false);
+    expect(loadHandCalibration(storage)).toEqual(c);
   });
 });
 

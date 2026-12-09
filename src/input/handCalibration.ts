@@ -1,3 +1,4 @@
+import { config } from '../app/config';
 import { clamp } from '../interaction/coords';
 import { HAND } from '../vision/landmarks';
 import type { RawHand } from '../vision/types';
@@ -17,7 +18,7 @@ export interface ReachBox {
 }
 
 export interface HandCalibration {
-  version: 1;
+  version: 2;
   /** True when MediaPipe's "Left" label is the user's right hand (mirroring assumption). */
   swapLabels: boolean;
   pinchEnter: number;
@@ -26,10 +27,14 @@ export interface HandCalibration {
   reach: ReachBox | null;
   openRatio: number;
   closedRatio: number;
+  /** False when the pinch thresholds are the defaults (pinch step skipped, or migrated from v1). */
+  pinchMeasured: boolean;
   createdAt: number;
 }
 
-const STORAGE_KEY = 'chrome-god.hand-calibration.v1';
+const STORAGE_KEY = 'chrome-god.hand-calibration.v2';
+/** v1 measured pinch in flat 2D image distances; its label mapping and reach box still apply. */
+const LEGACY_KEY = 'chrome-god.hand-calibration.v1';
 
 // ---- pure measurements on raw landmarks -------------------------------------
 
@@ -40,15 +45,30 @@ const dist = (L: Float32Array, a: number, b: number, aspect: number): number => 
 /** Wrist to middle-finger knuckle: the hand-size unit every ratio uses. */
 export const handScale = (L: Float32Array, aspect: number): number => Math.max(dist(L, HAND.WRIST, HAND.MIDDLE_MCP, aspect), 1e-4);
 
-/** Thumb tip to index tip divided by hand size: the same quantity the pinch detector uses. */
-export const pinchRatio = (L: Float32Array, aspect: number): number => dist(L, HAND.THUMB_TIP, HAND.INDEX_TIP, aspect) / handScale(L, aspect);
+/**
+ * 3D distance between two landmarks, for shape measurements (pinch, openness).
+ * With MediaPipe's world landmarks (metres) this is the hand's true shape:
+ * turning the hand or pointing it at the camera doesn't change it, where 2D
+ * image distances shrink. Without them, image landmarks with their depth, in
+ * units of image height (x and z are normalized by width).
+ */
+export function dist3(L: Float32Array, W: Float32Array | undefined, a: number, b: number, aspect: number): number {
+  if (W) return Math.hypot((W[a * 3] ?? 0) - (W[b * 3] ?? 0), (W[a * 3 + 1] ?? 0) - (W[b * 3 + 1] ?? 0), (W[a * 3 + 2] ?? 0) - (W[b * 3 + 2] ?? 0));
+  return Math.hypot(((L[a * 3] ?? 0) - (L[b * 3] ?? 0)) * aspect, (L[a * 3 + 1] ?? 0) - (L[b * 3 + 1] ?? 0), ((L[a * 3 + 2] ?? 0) - (L[b * 3 + 2] ?? 0)) * aspect);
+}
 
-/** 0 = fist, 1 = open palm, from fingertip reach relative to hand size. */
-export function openness(L: Float32Array, aspect: number): number {
-  const s = handScale(L, aspect);
+/** Wrist to middle-finger knuckle in 3D: the unit for shape ratios. */
+const shapeScale = (L: Float32Array, W: Float32Array | undefined, aspect: number): number => Math.max(dist3(L, W, HAND.WRIST, HAND.MIDDLE_MCP, aspect), 1e-6);
+
+/** Thumb tip to index tip divided by hand size (3D): the same quantity the pinch detector uses. */
+export const pinchRatio = (L: Float32Array, aspect: number, W?: Float32Array): number => dist3(L, W, HAND.THUMB_TIP, HAND.INDEX_TIP, aspect) / shapeScale(L, W, aspect);
+
+/** 0 = fist, 1 = open palm, from fingertip reach relative to hand size (3D). */
+export function openness(L: Float32Array, aspect: number, W?: Float32Array): number {
+  const s = shapeScale(L, W, aspect);
   const tips = [HAND.INDEX_TIP, HAND.MIDDLE_TIP, HAND.RING_TIP, HAND.PINKY_TIP];
   let reach = 0;
-  for (const tip of tips) reach += dist(L, tip, HAND.WRIST, aspect) / s;
+  for (const tip of tips) reach += dist3(L, W, tip, HAND.WRIST, aspect) / s;
   return clamp((reach / tips.length - 1.2) / 0.8, 0, 1);
 }
 
@@ -115,10 +135,28 @@ export function applyReach(u: number, v: number, box: ReachBox | null): { u: num
 export function loadHandCalibration(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): HandCalibration | null {
   try {
     const raw = storage?.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const c = JSON.parse(raw) as Partial<HandCalibration>;
-    if (c.version !== 1 || typeof c.swapLabels !== 'boolean' || !Number.isFinite(c.pinchEnter) || !Number.isFinite(c.pinchExit)) return null;
-    return c as HandCalibration;
+    if (raw) {
+      const c = JSON.parse(raw) as Partial<HandCalibration>;
+      if (c.version !== 2 || typeof c.swapLabels !== 'boolean' || !Number.isFinite(c.pinchEnter) || !Number.isFinite(c.pinchExit)) return null;
+      return c as HandCalibration;
+    }
+    // v1: keep which label is your right hand and your reach; its pinch numbers
+    // were flat 2D distances, so pinch goes back to the defaults until re-run.
+    const old = storage?.getItem(LEGACY_KEY);
+    if (!old) return null;
+    const v1 = JSON.parse(old) as { version?: number; swapLabels?: unknown; reach?: ReachBox | null; createdAt?: number };
+    if (v1.version !== 1 || typeof v1.swapLabels !== 'boolean') return null;
+    return {
+      version: 2,
+      swapLabels: v1.swapLabels,
+      pinchEnter: config.hands.pinchEnter,
+      pinchExit: config.hands.pinchExit,
+      reach: v1.reach ?? null,
+      openRatio: 0,
+      closedRatio: 0,
+      pinchMeasured: false,
+      createdAt: v1.createdAt ?? 0,
+    };
   } catch {
     return null;
   }
@@ -128,6 +166,7 @@ export function saveHandCalibration(c: HandCalibration | null, storage: Pick<Sto
   try {
     if (c) storage?.setItem(STORAGE_KEY, JSON.stringify(c));
     else storage?.removeItem(STORAGE_KEY);
+    storage?.removeItem(LEGACY_KEY);
   } catch {
     /* storage unavailable (private mode): calibration still applies for this session */
   }
@@ -266,9 +305,9 @@ export class HandCalibrator {
 
   private stepOpen(raws: readonly RawHand[], t: number, aspect: number): void {
     const hand = this.pick(raws);
-    const open = hand ? openness(hand.landmarks, aspect) > 0.6 : false;
+    const open = hand ? openness(hand.landmarks, aspect, hand.world) > 0.6 : false;
     this.hint = hand && !open ? 'Spread your fingers wider.' : '';
-    if (hand && open) this.samples.push(pinchRatio(hand.landmarks, aspect));
+    if (hand && open) this.samples.push(pinchRatio(hand.landmarks, aspect, hand.world));
     if (this.hold(open, t, HOLD_MS.open)) {
       this.openRatio = median(this.samples);
       this.advance('pinch');
@@ -277,7 +316,7 @@ export class HandCalibrator {
 
   private stepPinch(raws: readonly RawHand[], t: number, aspect: number): void {
     const hand = this.pick(raws);
-    const ratio = hand ? pinchRatio(hand.landmarks, aspect) : NaN;
+    const ratio = hand ? pinchRatio(hand.landmarks, aspect, hand.world) : NaN;
     const closing = hand !== undefined && ratio < this.openRatio * 0.5;
     if (closing) this.samples.push(ratio);
     if (this.hold(closing, t, HOLD_MS.pinch)) {
@@ -318,13 +357,14 @@ export class HandCalibrator {
 
   private finish(): void {
     this.result = {
-      version: 1,
+      version: 2,
       swapLabels: this.swapLabels,
       pinchEnter: this.thresholds?.enter ?? this.defaults.pinchEnter,
       pinchExit: this.thresholds?.exit ?? this.defaults.pinchExit,
       reach: this.reach,
       openRatio: this.openRatio,
       closedRatio: this.closedRatio,
+      pinchMeasured: this.thresholds !== null,
       createdAt: Date.now(),
     };
   }

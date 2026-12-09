@@ -1,4 +1,5 @@
 import { Vector2, Vector3 } from 'three';
+import type { BodyEvent } from '../simulation/BodySim';
 import { config } from '../app/config';
 import type { FaceEvent, FaceState } from '../input/face';
 import type { GazeState } from '../input/gaze';
@@ -35,6 +36,8 @@ export interface Grab {
   /** Where that point is being pulled to. */
   target: Vector3;
   handStart: Vector3;
+  /** Where the hand (or pointer) is now, in world space. */
+  hand: Vector3;
   strength: number;
   /** Increments on each new grab so the simulation can recompute weights. */
   id: number;
@@ -76,7 +79,10 @@ export type EngineEvent =
   | { type: 'disintegrate' }
   | { type: 'reconstruct' }
   | { type: 'mood'; value: number }
-  | { type: 'jaw-pulse'; strength: number };
+  | { type: 'jaw-pulse'; strength: number }
+  | { type: 'tear'; pan: number }
+  | { type: 'merge'; pan: number }
+  | { type: 'blob-burst'; strength: number };
 
 export interface InteractionState {
   /** Engine time in seconds. */
@@ -108,6 +114,10 @@ export interface InteractionState {
   mood: number;
   /** One-frame particle burst strength. */
   burst: number;
+  /** One-frame fist burst: the body flies apart into droplets. */
+  blobBurst: number;
+  /** Half extents of the visible area at the body's depth; droplets bounce off it. */
+  bounds: Vector2;
   /** 0..1 overall hand motion, for audio. */
   handActivity: number;
   /** 0..1 gaze attraction strength, for audio. */
@@ -147,6 +157,7 @@ export class InteractionEngine {
   private nextShock = 0;
   private lastBurstAt = -Infinity;
   private lastBlinkAt = -Infinity;
+  private lastMergeWaveAt = Number.NEGATIVE_INFINITY;
   private reconstructAt = Infinity;
   private singleTwist = 0;
   private pointerPrev = { u: 0.5, v: 0.5, t: 0 };
@@ -157,7 +168,7 @@ export class InteractionEngine {
     this.state = {
       time: 0,
       attractors: Array.from({ length: ATTRACTOR_COUNT }, () => ({ pos: v3(), strength: 0, radius: 1.6, swirl: 0 })),
-      grabs: Array.from({ length: GRAB_COUNT }, () => ({ active: false, anchor: v3(), target: v3(), handStart: v3(), strength: 0, id: 0 })),
+      grabs: Array.from({ length: GRAB_COUNT }, () => ({ active: false, anchor: v3(), target: v3(), handStart: v3(), hand: v3(), strength: 0, id: 0 })),
       shockwaves: Array.from({ length: SHOCKWAVE_COUNT }, () => ({ origin: v3(), start: -100, amplitude: 0 })),
       splats: Array.from({ length: SPLAT_COUNT }, () => ({ u: 0, v: 0, radius: 0.004, fx: 0, fy: 0, radial: 0 })),
       splatCount: 0,
@@ -177,6 +188,8 @@ export class InteractionEngine {
       dissolve: 1,
       mood: 0,
       burst: 0,
+      blobBurst: 0,
+      bounds: new Vector2(4, 2.4),
       handActivity: 0,
       gazeTone: 0,
       rollRate: 0,
@@ -199,7 +212,9 @@ export class InteractionEngine {
     s.impulses.length = 0;
     s.splatCount = 0;
     s.burst = 0;
+    s.blobBurst = 0;
     s.time += dt;
+    s.bounds.set(inp.view.halfWidth, inp.view.halfHeight);
 
     this.processHandEvents(inp);
     this.processTwoHandEvents(inp);
@@ -239,6 +254,10 @@ export class InteractionEngine {
         this.events.push({ type: 'impulse', strength: e.strength, pan: clamp(hand.world.x / inp.view.halfWidth, -1, 1) });
       } else if (e.type === 'flick') {
         this.state.burst = Math.max(this.state.burst, 0.25 * e.strength);
+      } else if (e.type === 'fist') {
+        // Closing the hand releases whatever it held, then blows the body apart.
+        this.endGrab(slot, e.side);
+        this.burstBlob(e.strength);
       }
     }
   }
@@ -325,14 +344,17 @@ export class InteractionEngine {
       }
       a.strength = approach(a.strength, conf * (hand.pinching ? 0.25 : 1), 10, dt);
       if (g.active) {
+        g.hand.copy(hand.pinchWorld);
         g.target.copy(hand.pinchWorld).sub(g.handStart).multiplyScalar(1.3).add(g.anchor);
         g.strength = conf;
       }
       if (hand.present && conf > 0.2) {
         activity = Math.max(activity, clamp(hand.speed / 4, 0, 1) * conf);
         rollRate += hand.rollVelocity * conf;
-        const f = 1 / (2 * H);
-        this.addSplat(hand.world.x, hand.world.y, hand.velocity.x * f * 0.9, hand.velocity.y * f * 0.9, 0, 0.0045);
+        // 1.3: hand velocity now reads the true speed; it used to read about
+        // 1.45x high, and this keeps the fluid's push the same as before.
+        const f = (1 / (2 * H)) * 1.3;
+        this.addSplat(hand.world.x, hand.world.y, hand.velocity.x * f, hand.velocity.y * f, 0, 0.0045);
       }
     }
     s.handActivity = approach(s.handActivity, activity, 8, dt);
@@ -354,6 +376,7 @@ export class InteractionEngine {
     if (g.active) {
       if (!on) this.endGrab(GRAB_SLOTS.pointer, 'pointer');
       else {
+        g.hand.copy(a.pos);
         g.target.copy(a.pos).sub(g.handStart).multiplyScalar(1.3).add(g.anchor);
         g.strength = 1;
       }
@@ -454,6 +477,40 @@ export class InteractionEngine {
     this.events.push({ type: 'reconstruct' });
   }
 
+  /** Blow the body apart into droplets; they drift back and merge (BodySim). */
+  burstBlob(strength = 1): void {
+    if (this.disintegrated) return;
+    const s = this.state;
+    s.blobBurst = Math.max(s.blobBurst, strength);
+    s.burst = Math.max(s.burst, 0.8 * strength);
+    this.addShockwave(this.tmp.set(0, 0, R), 1.3 * strength);
+    this.addSplat(0, 0, 0, 0, 5 * strength, 0.04);
+    this.events.push({ type: 'blob-burst', strength });
+  }
+
+  /** React to the body simulation tearing or merging a droplet. */
+  handleBodyEvents(events: readonly BodyEvent[], view: ViewExtent): void {
+    for (const e of events) {
+      const pan = clamp(e.pos.x / view.halfWidth, -1, 1);
+      if (e.type === 'tear') {
+        this.addShockwave(e.pos, 0.6);
+        this.addSplat(e.pos.x, e.pos.y, 0, 0, 1.8, 0.008);
+        this.state.burst = Math.max(this.state.burst, 0.2);
+        this.events.push({ type: 'tear', pan });
+      } else {
+        // One ripple per merge would fill every shockwave slot while a burst
+        // reassembles, and each active ripple costs every pixel on every
+        // raymarch step; a lone droplet still gets its ripple.
+        if (this.state.time - this.lastMergeWaveAt > 0.6) {
+          this.lastMergeWaveAt = this.state.time;
+          this.addShockwave(e.pos, 0.35);
+        }
+        this.addSplat(e.pos.x, e.pos.y, 0, 0, -1.2, 0.008);
+        this.events.push({ type: 'merge', pan });
+      }
+    }
+  }
+
   toggleDisintegrate(): void {
     if (this.disintegrated) this.reconstruct();
     else this.disintegrate();
@@ -485,6 +542,7 @@ export class InteractionEngine {
     g.active = true;
     g.id += 1;
     g.handStart.copy(handPos);
+    g.hand.copy(handPos);
     this.surfacePoint(handPos, g.anchor);
     g.target.copy(g.anchor);
     g.strength = 1;

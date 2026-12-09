@@ -5,6 +5,11 @@
 export interface RawHand {
   /** 21 landmarks as x, y, z triples. */
   landmarks: Float32Array;
+  /**
+   * The same 21 landmarks in metres around the hand's centre (MediaPipe world
+   * landmarks): true 3D shape, unaffected by distance or foreshortening.
+   */
+  world?: Float32Array;
   /** MediaPipe's label. It assumes a mirrored input, so for raw frames it is swapped. */
   label: 'Left' | 'Right';
   score: number;
@@ -27,21 +32,43 @@ export interface RawPose {
 /** The body model only runs while the tracking view is open. */
 export type PoseStatus = 'off' | 'loading' | 'on' | 'error';
 
-export interface VisionPacket {
+/**
+ * Tracking runs in a small pool of workers with one job each: hand workers
+ * (taking turns on alternate camera frames) and a face worker that also runs
+ * the body model. Each sends its own result.
+ */
+export type WorkerRole = 'hands' | 'face';
+
+export interface HandPacket {
+  kind: 'hands';
   frameId: number;
-  /** When the frame was captured on the main thread. */
+  /** When the frame was captured, main-thread clock. */
   captureTime: number;
-  /** Time spent inside the worker running both models. */
+  /** Time spent inside the worker, ms. */
   inferenceMs: number;
   width: number;
   height: number;
   hands: RawHand[];
+}
+
+export interface FacePacket {
+  kind: 'face';
+  frameId: number;
+  captureTime: number;
+  inferenceMs: number;
+  /** Face and body model time, ms (body 0 when it did not run). */
+  faceMs: number;
+  poseMs: number;
+  width: number;
+  height: number;
   face: RawFace | null;
-  /** True when the body model ran on this frame (it runs on every other frame while enabled). */
+  /** True when the body model ran on this frame (every other frame while enabled). */
   poseRan: boolean;
   /** The body, when poseRan and a person was found. */
   pose: RawPose | null;
 }
+
+export type VisionPacket = HandPacket | FacePacket;
 
 export interface VisionAssets {
   wasmLoaderPath: string;
@@ -54,7 +81,7 @@ export interface VisionAssets {
 export type Delegate = 'GPU' | 'CPU';
 
 export type WorkerIn =
-  | { type: 'init'; assets: VisionAssets; preferGpu: boolean }
+  | { type: 'init'; role: WorkerRole; assets: VisionAssets; preferGpu: boolean }
   | { type: 'frame'; frameId: number; captureTime: number; bitmap: ImageBitmap }
   | { type: 'pose'; enabled: boolean }
   | { type: 'dispose' };

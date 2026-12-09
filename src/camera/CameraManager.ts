@@ -71,7 +71,9 @@ export class CameraManager {
     const video: MediaTrackConstraints = {
       width: { ideal: 640 },
       height: { ideal: 480 },
-      frameRate: { ideal: 30, max: 60 },
+      // 60 where the camera can: shorter exposures blur fast hands less, and the
+      // hand workers get fresher frames. Cameras that can't simply give 30.
+      frameRate: { ideal: 60, max: 60 },
       ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: 'user' }),
     };
     let stream: MediaStream;
