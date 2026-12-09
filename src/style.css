@@ -11,6 +11,8 @@
 
   --font-ui: system-ui, -apple-system, 'Helvetica Neue', sans-serif;
   --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  /* Archivo, bundled locally (OFL 1.1). Expanded black for the wordmark. */
+  --font-display: 'Archivo Variable', system-ui, sans-serif;
 
   --space-1: 0.5rem;
   --space-2: 1rem;
@@ -145,17 +147,23 @@ kbd {
 }
 
 /* ---- intro ------------------------------------------------------------ */
+/* A wall label in the bottom corner; the middle stays empty for the blob. */
+
+@property --hx {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 30%;
+}
 
 .intro {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-2);
-  text-align: center;
-  background: radial-gradient(ellipse at center, rgb(5 7 11 / 0.35), rgb(5 7 11 / 0.85) 70%);
+  display: flex;
+  align-items: flex-end;
+  padding: clamp(1.25rem, 4vw, 3.5rem);
+  overflow-y: auto;
+  font-family: var(--font-display);
+  background: linear-gradient(to top, rgb(5 7 11 / 0.92), rgb(5 7 11 / 0.55) 45%, rgb(5 7 11 / 0) 75%);
   transition: opacity 600ms var(--ease-out);
 }
 
@@ -164,59 +172,129 @@ kbd {
   pointer-events: none;
 }
 
-.intro__title {
-  margin: 0;
-  font-size: clamp(2.6rem, 9vw, 6rem);
-  font-weight: 600;
-  letter-spacing: 0.22em;
-  margin-right: -0.22em;
-  background: linear-gradient(180deg, #ffffff 0%, #c8d0de 38%, #5d6676 52%, #e8edf7 70%, #8c97aa 100%);
+.intro__label {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(14rem, 22rem);
+  align-items: end;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+  width: 100%;
+}
+
+.intro__main {
+  display: grid;
+  justify-items: start;
+  gap: 1.1rem;
+}
+
+/* The one loud thing: an expanded black wordmark in polished chrome. The
+   specular spot follows the pointer (--hx) and the horizon band shifts with
+   its height (--band), like a reflection. */
+.intro__mark {
+  margin: 0 0 0.35rem;
+  font-size: clamp(3.1rem, 10.5vw, 9.5rem);
+  font-weight: 900;
+  font-stretch: 125%;
+  line-height: 0.84;
+  letter-spacing: -0.015em;
+  --band: 50%;
+  background:
+    radial-gradient(ellipse 14% 75% at var(--hx) 35%, rgb(255 255 255 / 0.95), rgb(255 255 255 / 0) 70%),
+    linear-gradient(
+      180deg,
+      #aab3c3 0%,
+      #dde3ec calc(var(--band) - 12%),
+      #f7f9fc calc(var(--band) - 0.6%),
+      #5f6a7c var(--band),
+      #8f99ab calc(var(--band) + 7%),
+      #e6eaf1 calc(var(--band) + 30%),
+      #d8c3ba 100%
+    );
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: rise 900ms var(--ease-out) both;
+  animation: glint 1100ms 200ms var(--ease-out) both;
+}
+
+.intro__mark span {
+  display: block;
+}
+
+@keyframes glint {
+  from {
+    --hx: -30%;
+  }
 }
 
 .intro__lede {
-  max-width: 34rem;
+  max-width: 30rem;
   margin: 0;
-  font-size: clamp(1rem, 2.2vw, 1.2rem);
-  line-height: 1.5;
+  font-size: clamp(1.05rem, 1.6vw, 1.3rem);
+  font-stretch: 100%;
+  line-height: 1.4;
   color: var(--mercury);
-  animation: rise 900ms 120ms var(--ease-out) both;
-}
-
-.intro__how {
-  display: grid;
-  gap: 0.4rem;
-  max-width: 36rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 0.92rem;
-  line-height: 1.45;
-  color: var(--pewter);
-  animation: rise 900ms 220ms var(--ease-out) both;
-}
-
-.intro__how b {
-  color: var(--mercury);
-  font-weight: 600;
 }
 
 .intro__actions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.75rem;
-  margin-top: var(--space-1);
-  animation: rise 900ms 320ms var(--ease-out) both;
+  align-items: center;
+  gap: 0.5rem 1.5rem;
+  margin-top: 0.4rem;
+}
+
+/* Chrome, like the thing it wakes up. */
+.intro__camera {
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 700;
+  font-stretch: 112%;
+  padding: 0.85rem 1.5rem;
+  color: var(--void);
+  background: linear-gradient(180deg, #fdfdff 0%, #dbe1ea 46%, #a9b2c1 52%, #e6eaf1 100%);
+  border: 1px solid #f4f6fa;
+  border-radius: 10px;
+  box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.6), 0 6px 24px rgb(160 175 200 / 0.18);
+  cursor: pointer;
+  transition: filter var(--t-ui) var(--ease-out), transform var(--t-ui) var(--ease-out);
+}
+
+.intro__camera:hover {
+  filter: brightness(1.08);
+}
+
+.intro__camera:active {
+  transform: translateY(1px);
+}
+
+.intro__camera:disabled {
+  filter: saturate(0.4) brightness(0.8);
+  cursor: progress;
+}
+
+.intro__mouse {
+  font: inherit;
+  font-size: 1rem;
+  padding: 0.4rem 0;
+  color: var(--pewter);
+  background: none;
+  border: 0;
+  text-decoration: underline;
+  text-decoration-color: rgb(140 151 170 / 0.5);
+  text-underline-offset: 0.3em;
+  cursor: pointer;
+  transition: color var(--t-ui) var(--ease-out);
+}
+
+.intro__mouse:hover {
+  color: var(--mercury);
 }
 
 .intro__status {
   min-height: 1.4em;
+  max-width: 34rem;
   margin: 0;
-  font-size: 0.9rem;
+  font-size: 0.92rem;
   color: var(--pewter);
 }
 
@@ -224,17 +302,51 @@ kbd {
   color: var(--tint-warm);
 }
 
-.intro__privacy {
-  max-width: 30rem;
+.intro__side {
+  display: grid;
+  gap: 0.75rem;
+  padding-bottom: 0.35rem;
+}
+
+.intro__moves {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.45rem 1rem;
+  margin: 0 0 0.4rem;
+  font-size: 0.95rem;
+  line-height: 1.35;
+}
+
+.intro__moves dt {
+  font-weight: 600;
+  color: var(--mercury);
+}
+
+.intro__moves dd {
   margin: 0;
-  font-size: 0.78rem;
   color: var(--pewter);
 }
 
-@keyframes rise {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
+.intro__note {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--pewter);
+}
+
+@media (max-width: 860px) {
+  .intro__label {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .intro__side {
+    max-width: 26rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .intro__mark {
+    animation: none;
   }
 }
 
