@@ -80,7 +80,7 @@ export class Hud {
           ['Clap', 'Inward collapse; rebuilds it after disintegration'],
           ['Hands burst apart right after a blink', 'Disintegrate'],
           ['Hold your gaze', 'Crystal formation where you look (best after calibration)'],
-          ['Blink / double blink / long blink', 'Shockwave / next metal / studio ↔ night'],
+          ['Blink / double blink / long blink', 'Shockwave / next metal / studio or night lighting'],
           ['Open your jaw', 'Energy'],
           ['Raise your brows', 'Intensity'],
           ['Turn / nod / tilt your head', 'Move the reflections, raise it, roll it'],

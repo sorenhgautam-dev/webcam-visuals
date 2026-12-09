@@ -32,7 +32,7 @@ queued.
    shockwave rings, gaze spikes, the disintegration carve) is analytic displacement. It writes real depth, so
    particles sort against it correctly.
 4. **CPU for the body, GPU for the rest.** The body has too few elements to benefit from compute and would need a
-   GPU→CPU readback for audio and UI. The fluid (128² velocity, 256² dye, 20 Jacobi iterations) and 16 000
+   GPU-to-CPU readback for audio and UI. The fluid (128² velocity, 256² dye, 20 Jacobi iterations) and 16 000
    particles run on the GPU, and nothing is ever read back.
 5. **Tracking: `@mediapipe/tasks-vision` in a module worker.** The package's `vision_wasm_module_internal` loader
    works in a module worker: its `importScripts` attempt fails and it falls back to `import()` (hands-on). Models

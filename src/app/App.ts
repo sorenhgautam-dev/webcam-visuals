@@ -721,7 +721,7 @@ export class App {
           ev('disintegrate', 'Disintegrate', 'Blink, then burst both hands apart'),
           ev('reconstruct', 'Rebuild', 'Clap or long blink after disintegrating'),
           ev('material', 'Material change', 'Double blink'),
-          ev('mood', 'Studio ↔ night', 'Long blink'),
+          ev('mood', 'Studio or night lighting', 'Long blink'),
         ],
       },
       {
@@ -832,7 +832,7 @@ export class App {
           ['Adapter', st.info.adapter],
           ['Frame interval', fmt(this.quality.frameMs, 1, ' ms')],
           ['FPS', fmt(1000 / this.quality.frameMs, 0)],
-          ['Quality', `${this.quality.mode} → ${st.tier}`],
+          ['Quality', `${this.quality.mode}, ${st.tier} tier`],
           ['Pixel ratio', fmt(st.dpr, 2)],
           ['Raymarch steps', String(QUALITY[st.tier].steps)],
           ['Particles drawn', `${st.particles.sprite.count} / ${st.info.particles}`],
@@ -854,8 +854,8 @@ export class App {
         [
           ['Status', this.vision.status],
           ['Workers', this.vision.delegate ? `${this.vision.delegate} · ${this.vision.workers.hands} hands + ${this.vision.workers.face} face` : '—'],
-          ['Hands', v.received ? `${fmt(v.rate, 1)}/s · ${fmt(v.inferenceMs, 0, ' ms')} · ${fmt(v.latencyMs, 0, ' ms')} capture→result` : '—'],
-          ['Face', v.face.received ? `${fmt(v.face.rate, 1)}/s · ${fmt(v.timings.face, 0, ' ms')} · ${fmt(v.face.latencyMs, 0, ' ms')} capture→result` : '—'],
+          ['Hands', v.received ? `${fmt(v.rate, 1)}/s · ${fmt(v.inferenceMs, 0, ' ms')} · ${fmt(v.latencyMs, 0, ' ms')} capture to result` : '—'],
+          ['Face', v.face.received ? `${fmt(v.face.rate, 1)}/s · ${fmt(v.timings.face, 0, ' ms')} · ${fmt(v.face.latencyMs, 0, ' ms')} capture to result` : '—'],
           ['Dropped (busy)', String(v.dropped)],
           ['Lost', String(v.lost)],
         ],

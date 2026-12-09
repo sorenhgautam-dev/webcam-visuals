@@ -16,15 +16,15 @@ forces, surface displacement, fluid, particles, audio and UI.
 | Fist | Openness above 0.6, then below 0.2 within 700 ms (1.2 s cooldown) | Releases any grab, bursts every outer lobe into droplets that fly apart, bounce off the view edges and come back one by one | Low thud and a falling glass cascade |
 | Push | Open palm with depth velocity above 1.1 per second | Surface shoved away from the camera | Strike |
 | Flick | Hand speed above 9 world units per second (about a view width per second) | Particle burst | n/a |
-| Wrist roll | Index MCP → pinky MCP angle, unwrapped | Swirl around the attractor; lingering twist | Drone detune |
+| Wrist roll | Angle from index MCP to pinky MCP, unwrapped | Swirl around the attractor; lingering twist | Drone detune |
 | Two hands: distance | Smoothed distance against 2.0 neutral | Expansion −0.8 to 1.2 | n/a |
 | Two hands: twist and shear | Mean roll change; opposite vertical motion | Spiral twist; shear | n/a |
 | Clap | Raw distance < 0.45 while closing faster than 2.0 per second | Inward shockwave; rebuilds after disintegration | Low bell |
 | Burst | Separating faster than 3.2 per second | Particle burst; disintegrates within 1.2 s of a blink | n/a |
-| Gaze | 7 features (iris offsets, head yaw and pitch, look blendshapes) → ridge regression | Attraction where you look on the body; holding still for 1.2 s grows crystalline spikes there | Drone level and filter |
+| Gaze | 7 features (iris offsets, head yaw and pitch, look blendshapes) fed to a ridge regression | Attraction where you look on the body; holding still for 1.2 s grows crystalline spikes there | Drone level and filter |
 | Blink | Both eyes closed 50–450 ms (65% blendshape, 35% eye aspect ratio) | Shockwave from the gaze point | Bell |
 | Double blink | Second blink within 650 ms | Next material (silver, dark chrome, iridescent, warm metal) | Glass chord |
-| Long blink | Closed ≥ 750 ms | Studio ↔ night lighting, or rebuild if disintegrated | Low swell |
+| Long blink | Closed ≥ 750 ms | Swaps studio and night lighting, or rebuilds if disintegrated | Low swell |
 | Wink | One eye 140–700 ms | Small side ripple | n/a |
 | Jaw | `jawOpen` | Energy: faster, deeper ripples; pulse on opening past 0.6 | Drone opens |
 | Brows | Inner and outer up minus down | Intensity of secondary motion and rim light | Resonance |
@@ -37,7 +37,7 @@ forces, surface displacement, fluid, particles, audio and UI.
 - **Disintegration**: blink plus burst, or `D`. The surface is carved away and particles fly out. It rebuilds on a
   clap, a long blink, `D`, or by itself after 7 s.
 - **Material transformation**: double blink or `M`, a 1.4 s blend.
-- **Mood**: long blink or `N`, a studio ↔ night environment cross-fade.
+- **Mood**: long blink or `N`, a cross-fade between the studio and night environments.
 - **Segmentation**: a torn-off or burst droplet blends with a narrow smooth-min (0.045 instead of 0.42), eased
   so necks thin and snap and re-form instead of popping. Free droplets are merged when back in place or dropped
   onto the body. `F` bursts; `R` merges everything.
