@@ -103,6 +103,33 @@ queued.
       pinch peaks near −2.3, a 0.15 s snap passes −4.2). Hand-position filter 1.0 / 14: about 6% less lag than
       before at the same jitter. Scalar `beta` 1.0 starts a pinch 40–57 ms after the fingers close (61–63 ms
       before). The fluid splat gain went up 1.45× so the fluid's push stays as it was.
+17. **Pinch and fist thresholds from real MediaPipe shapes.** Emoji hands (pinching hand, OK sign, fist, pointing,
+    open palm, some rotated) shown to the real models through a fake camera gave these 3D ratios:
+
+    | Shape | Thumb–index | Index tip to wrist | Openness |
+    | ----- | ----------- | ------------------ | -------- |
+    | Open palm | 0.97–1.17 | 1.96 | 0.85–0.96 |
+    | Pinching hand | 0.47–0.49 | 1.78–1.80 | 0 |
+    | OK sign | 0.33–0.35 | 1.39–1.42 | 0.79–0.84 |
+    | Fist | 0.37–0.44 | 0.68–0.76 | 0 |
+    | Pointing | 1.24 | 1.85 | 0 |
+
+    A pinch enter of 0.3 missed nearly every real pinch, while a fist (thumb across the curled index) sat inside
+    the pinch range, and pointing closed openness to 0 like a fist. The fix: pinch at 0.50 / 0.70, and the index
+    fingertip's reach from the wrist separates the two. Under 1.15 hand sizes no pinch starts, a pinch in
+    progress lets go, and only then can a hand count as a fist.
+18. **Playing with it.** Four additions, each driven by the same interaction state as everything else:
+    - A hand cursor (ring, fingertip dots, pinch line, tether, pet arc) on a 2D canvas over the scene, projected
+      through the scene camera at the body's depth, since that is where poking and grabbing compare positions.
+      It answers "where is my hand" and "how close is my pinch" without opening the tracking view.
+    - Poking pushes lobes from up to ten fingertips in the body simulation, and the two index fingertips also
+      press a dimple into the SDF (two extra Gaussians per evaluation, front half only). A ripple per fingertip
+      entry, rate-limited, because every live shockwave costs every pixel on every raymarch step.
+    - Magnet pull: a grab keeps an offset from the hand that melts once the hand is off the body, with the reach
+      capped short of a tear until the hand pulls away. Without the cap, any pinch from across the screen would
+      tear on its own.
+    - Pet mode moves the body's centre target to the palm, kept on screen. It waits 0.9 s of an open, still
+      hand, and the cursor shows it charging, so a resting hand doesn't take the body by surprise.
 
 ## TSL lessons (three.js r187)
 

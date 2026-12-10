@@ -16,6 +16,7 @@ export interface IntroHandlers {
 const MOVES: Array<[string, string]> = [
   ['Pinch and pull', 'stretches it'],
   ['Pull further', 'tears a droplet off'],
+  ['Hold an open hand still', 'it comes to you'],
   ['Open hand, then a fist', 'bursts it'],
   ['Blink', 'sends a shockwave'],
 ];

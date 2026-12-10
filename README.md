@@ -39,10 +39,21 @@ values were reset. Calibration is kept in localStorage and can be cleared from t
 
 ## What you can do
 
-Moving a hand pulls the blob toward it. Pinch and pull to stretch the surface; it snaps back when you let go,
-and a quick pinch hits it harder. Keep pulling and a droplet tears off and follows your fingers. Let go and it
-flies off, floats for a couple of seconds and finds its way back. Loose droplets can be pinched and picked up
-again.
+The ring and dots that follow your hand are what the camera sees. The ring is your palm and it shrinks as you
+close your hand; the dots are your fingertips. As you start a pinch, a line joins your thumb and index finger
+and firms up as they close, then turns into a solid dot when the pinch catches. If a gesture isn't working,
+watch those first.
+
+Moving a hand pulls the blob toward it, and poking it with a fingertip dents the surface and sends a ripple
+across it. Pinch and pull to stretch the surface; it snaps back when you let go, and a quick pinch hits it
+harder. Keep pulling and a droplet tears off and follows your fingers. Let go and it flies off, floats for a
+couple of seconds and finds its way back. Loose droplets can be pinched and picked up again.
+
+You don't have to reach the blob to grab it. Pinch from across the screen and it stretches out toward your
+fingers; pull back and a droplet rips off into your hand.
+
+Hold an open hand still for about a second and the ring around your palm fills up. Then the blob comes over
+and follows your hand around like a pet. Close your hand, pinch or flick to let it go.
 
 Open your hand and close it into a fist quickly and the whole blob bursts into droplets, which come back one at
 a time. Pushing a palm toward the camera shoves the surface away, and rotating your wrist twists it.
@@ -107,8 +118,10 @@ If a gesture feels too sensitive or not sensitive enough, its threshold is in `s
 
 ## Not done yet
 
-I've mostly tested tracking with a fake camera that shows drawn hands and faces, so the gesture thresholds
-still need tuning with real hands. A few things haven't been checked on a real face at all, like the direction
+I've mostly tested tracking with a fake camera that shows emoji hands and faces to the real MediaPipe models.
+That's how I found that a real pinch measures 0.35 to 0.5 hand sizes between thumb and index (the old
+threshold was 0.3, so most pinches never fired) and that a fist was reading as a pinch. The thresholds still
+need tuning with real hands. A few things haven't been checked on a real face at all, like the direction
 of head tilt and which eye counts as left for winks. SPEC.md has the full list.
 
 Webcam gaze tracking is rough. Even after calibrating, expect it to be off by a few percent of the screen.

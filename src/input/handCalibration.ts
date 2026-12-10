@@ -63,6 +63,10 @@ const shapeScale = (L: Float32Array, W: Float32Array | undefined, aspect: number
 /** Thumb tip to index tip divided by hand size (3D): the same quantity the pinch detector uses. */
 export const pinchRatio = (L: Float32Array, aspect: number, W?: Float32Array): number => dist3(L, W, HAND.THUMB_TIP, HAND.INDEX_TIP, aspect) / shapeScale(L, W, aspect);
 
+/** Index fingertip to wrist in hand sizes (3D): about 0.7 curled into a fist, 1.4-2.0 pinching or open. */
+export const indexReach = (L: Float32Array, aspect: number, W?: Float32Array): number =>
+  dist3(L, W, HAND.INDEX_TIP, HAND.WRIST, aspect) / shapeScale(L, W, aspect);
+
 /** 0 = fist, 1 = open palm, from fingertip reach relative to hand size (3D). */
 export function openness(L: Float32Array, aspect: number, W?: Float32Array): number {
   const s = shapeScale(L, W, aspect);

@@ -59,6 +59,9 @@ const smin = (a: F, b: F, k: F | number): F => {
   return min(a, b).sub(h.mul(h).mul(kk).mul(0.25));
 };
 
+/** Fingertip dents in the surface: one per hand's index finger. */
+export const DENT_COUNT = 2;
+
 export interface OrganismUniforms {
   lobes: Vector4[];
   /** Per lobe, x = smooth-min blend radius: wide when attached, narrow for a droplet. */
@@ -76,6 +79,8 @@ export interface OrganismUniforms {
   dissolve: { value: number };
   gazeHold: { value: number };
   gazePoint: { value: Vector3 };
+  /** Index fingertips (x, y, unused, depth 0..1) pressing a dimple into the front of the surface. */
+  dents: Vector4[];
   mood: { value: number };
   f0: { value: Vector3 };
   roughness: { value: number };
@@ -109,6 +114,8 @@ export function createOrganism(studio: Texture, nocturne: Texture): { mesh: Mesh
   const uDissolve = uniform(1);
   const uGazeHold = uniform(0);
   const uGazePoint = uniform(new Vector3(0, 0, 1));
+  const dents = Array.from({ length: DENT_COUNT }, () => new Vector4(0, 0, 0, 0));
+  const uDents = uniformArray(dents, 'vec4' as const);
   const uMood = uniform(0);
   const uF0 = uniform(new Vector3(0.97, 0.96, 0.94));
   const uRough = uniform(0.04);
@@ -164,6 +171,17 @@ export function createOrganism(studio: Texture, nocturne: Texture): { mesh: Mesh
     const g = length(p.sub(uGazePoint));
     const spikes = pow(abs(sin(p.x.mul(15)).mul(sin(p.y.mul(15.7))).mul(sin(p.z.mul(14.3)))), 0.6);
     disp.addAssign(uGazeHold.mul(0.13).mul(exp(g.mul(g).mul(-2.4))).mul(spikes));
+
+    // Fingertip dents. Hand depth is too rough to place them in 3D, so they
+    // press in wherever a fingertip covers the front of the surface.
+    Loop(DENT_COUNT, ({ i }) => {
+      const f = uDents.element(i);
+      If(f.w.greaterThan(0.001), () => {
+        const q = p.xy.sub(f.xy);
+        const front = smoothstep(-0.1, 0.35, p.z.sub(uCenter.z));
+        disp.subAssign(f.w.mul(0.15).mul(exp(dot(q, q).mul(-28))).mul(front));
+      });
+    });
 
     const dd = d.sub(disp).toVar();
 
@@ -300,6 +318,7 @@ export function createOrganism(studio: Texture, nocturne: Texture): { mesh: Mesh
       dissolve: uDissolve,
       gazeHold: uGazeHold,
       gazePoint: uGazePoint,
+      dents,
       mood: uMood,
       f0: uF0,
       roughness: uRough,

@@ -194,6 +194,14 @@ export class AudioEngine {
           this.strike({ freq: noteFreq(0, -2), amp: 0.6 * e.strength, decay: 1.6, pan: 0, brightness: 0.3 });
           [9, 7, 4, 2, 0].forEach((d, i) => setTimeout(() => this.strike({ freq: noteFreq(d, 1), amp: 0.24, decay: 1.0, pan: Math.sin(i * 2.4), brightness: 0.9, ratios: GLASS }), 30 + i * 40));
           break;
+        case 'poke':
+          // A small glassy tick, higher toward the right.
+          this.strike({ freq: noteFreq(Math.round((e.pan + 1) * 2.5) + 2, 1), amp: 0.12 + 0.16 * e.strength, decay: 0.35, pan: e.pan, brightness: 0.85, ratios: GLASS });
+          break;
+        case 'pet':
+          // Settling onto the hand: a soft rising pair. Leaving it: falling.
+          (e.on ? [0, 4] : [4, 0]).forEach((d, i) => setTimeout(() => this.strike({ freq: noteFreq(d, 0), amp: 0.2, decay: 1.4, pan: e.pan, brightness: 0.35, ratios: BELL }), i * 110));
+          break;
         case 'mood':
           this.strike({ freq: noteFreq(e.value > 0.5 ? 3 : 0, -1), amp: 0.35, decay: 3.5, pan: 0, brightness: 0.4, ratios: BELL });
           break;

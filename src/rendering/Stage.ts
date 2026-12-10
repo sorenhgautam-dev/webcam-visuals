@@ -211,6 +211,12 @@ export class Stage {
     u.dissolve.value = s.dissolve;
     u.gazeHold.value = s.gazeHold;
     u.gazePoint.value.copy(s.gazePoint);
+    // Index fingertips: left hand's is poker 1, right hand's poker 6.
+    [1, 6].forEach((k, i) => {
+      const p = s.pokers[k]!;
+      const d = u.dents[i]!;
+      d.set(p.x, p.y, 0, p.w > 0 ? Math.min(1, d.w + dt * 6) * Math.min(1, p.w) : Math.max(0, d.w - dt * 4));
+    });
     u.mood.value = s.mood;
     const m = materials.current;
     u.f0.value.set(m.f0[0], m.f0[1], m.f0[2]);

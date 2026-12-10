@@ -37,6 +37,40 @@ describe('hand shape from 3D world landmarks', () => {
   });
 });
 
+describe('pinch and fist on real MediaPipe shapes', () => {
+  // MediaPipe's world landmarks put thumb-index at 0.35-0.49 hand sizes for a
+  // real pinch (the OK sign and the pinching-hand emoji), and 0.42-0.44 for a
+  // fist, whose index finger is curled in (tip 0.7 hand sizes from the wrist,
+  // against 1.4-2.0 when pinching or open).
+  const run = (shapes: Array<Parameters<typeof makeHand>[0]>, perShape = 8) => {
+    const slot = new HandSlot('right');
+    const out: HandEvent[] = [];
+    let t = 0;
+    for (const s of shapes) for (let i = 0; i < perShape; i++, t += 33) slot.ingest(makeHand(s), t, 1, VIEW, out);
+    return { out, slot };
+  };
+
+  it('a real pinch registers', () => {
+    const { out } = run([{}, { pinch: 0.45 }]);
+    expect(out.some((e) => e.type === 'pinch-start')).toBe(true);
+  });
+
+  it('a fist with the thumb across the index is not a pinch', () => {
+    const { out } = run([{ fist: true, pinch: 0.4 }], 20);
+    expect(out.some((e) => e.type === 'pinch-start')).toBe(false);
+  });
+
+  it('curling into a fist while pinching lets go', () => {
+    const { slot } = run([{}, { pinch: 0.4 }, { fist: true, pinch: 0.4 }]);
+    expect(slot.state.pinching).toBe(false);
+  });
+
+  it('pointing is not a fist, a real fist is', () => {
+    expect(run([{}, { point: true }], 6).out.some((e) => e.type === 'fist')).toBe(false);
+    expect(run([{}, { fist: true }], 6).out.some((e) => e.type === 'fist')).toBe(true);
+  });
+});
+
 describe('gesture speeds do not depend on the tracking rate', () => {
   // A 16:9 window, as the speed thresholds in config assume.
   const WIDE = viewExtentAt(8, 35, 16 / 9);

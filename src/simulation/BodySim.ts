@@ -1,7 +1,7 @@
 import { Vector3, Vector4 } from 'three';
 import { config } from '../app/config';
 import type { InteractionState } from '../interaction/InteractionEngine';
-import { GRAB_COUNT } from '../interaction/InteractionEngine';
+import { GRAB_COUNT, POKER_COUNT } from '../interaction/InteractionEngine';
 import { approach } from '../interaction/coords';
 
 // The organism's skeleton: a handful of lobes on springs plus tendrils
@@ -56,10 +56,10 @@ export interface Lobe {
   home: Vector3;
 }
 
-export interface BodyEvent {
-  type: 'tear' | 'merge';
-  pos: Vector3;
-}
+export type BodyEvent =
+  | { type: 'tear' | 'merge'; pos: Vector3 }
+  /** A fingertip went into the surface; strength 0.4..1 from how fast it moved. */
+  | { type: 'poke'; pos: Vector3; strength: number };
 
 interface Tendril {
   anchor: number;
@@ -88,6 +88,7 @@ const MAX_RADIUS = 7;
  */
 const CULL_MARGIN = 0.5;
 const cfg = config.body;
+const play = config.play;
 
 function fibonacciDir(i: number, n: number, out: Vector3): Vector3 {
   const y = 1 - ((i + 0.5) / n) * 2;
@@ -124,6 +125,10 @@ export class BodySim {
   private readonly t2 = new Vector3();
   private readonly t3 = new Vector3();
   private readonly Z = new Vector3(0, 0, 1);
+  /** Per fingertip: inside the surface last step, where it was, and when it may poke again. */
+  private readonly pokeIn = new Array<boolean>(POKER_COUNT).fill(false);
+  private readonly pokePrev = Array.from({ length: POKER_COUNT }, () => new Vector3());
+  private readonly pokeReadyAt = new Array<number>(POKER_COUNT).fill(0);
 
   constructor() {
     for (let i = 0; i < LOBE_COUNT; i++) {
@@ -174,6 +179,8 @@ export class BodySim {
       this.acc -= h;
       n += 1;
     }
+    this.checkPokes(s, dt);
+    s.bodyCenter.copy(this.center);
     return n;
   }
 
@@ -313,6 +320,13 @@ export class BodySim {
 
     // Body center: drifts toward attractors and the head-pitch vertical bias.
     t1.set(0, s.verticalBias * 0.6, 0);
+    if (s.pet > 1e-3) {
+      // Pet mode: come over and sit under the palm, kept on screen.
+      const bx = Math.max(0, s.bounds.x - 1.2);
+      const by = Math.max(0, s.bounds.y - 1.1);
+      t2.set(Math.max(-bx, Math.min(bx, s.petPos.x)), Math.max(-by, Math.min(by, s.petPos.y)), 0);
+      t1.lerp(t2, s.pet);
+    }
     for (const a of s.attractors) {
       if (Math.abs(a.strength) < 1e-3) continue;
       t2.copy(a.pos).sub(this.center);
@@ -366,6 +380,8 @@ export class BodySim {
         });
       }
 
+      if (l.heldBy < 0) this.poke(l, s, t2);
+
       if (first) {
         for (const imp of s.impulses) {
           const w = Math.exp(-l.pos.distanceToSquared(imp.pos) / (imp.radius * imp.radius));
@@ -411,6 +427,48 @@ export class BodySim {
 
     this.checkTears(s);
     this.stepTendrils(h, s);
+  }
+
+  /** Fingertips push the lobes they reach: away across the screen and back into it. */
+  private poke(l: Lobe, s: InteractionState, force: Vector3): void {
+    const reach = l.radius + play.pokeRadius;
+    for (const p of s.pokers) {
+      if (p.w <= 0) continue;
+      const dx = l.pos.x - p.x;
+      const dy = l.pos.y - p.y;
+      const d = Math.hypot(dx, dy);
+      if (d >= reach) continue;
+      const k = (play.pokeForce * p.w * (reach - d)) / reach;
+      const inv = d > 1e-4 ? 1 / d : 0;
+      force.x += dx * inv * k;
+      force.y += dy * inv * k;
+      force.z -= 0.7 * k;
+    }
+  }
+
+  /** Report a fingertip entering the surface (ripples and sound come from these). */
+  private checkPokes(s: InteractionState, dt: number): void {
+    s.pokers.forEach((p, i) => {
+      const prev = this.pokePrev[i]!;
+      const speed = prev.distanceTo(this.t1.set(p.x, p.y, p.z)) / Math.max(dt, 1e-3);
+      prev.copy(this.t1);
+      if (p.w <= 0) {
+        this.pokeIn[i] = false;
+        return;
+      }
+      // Nearest edge across the screen; inside when negative. Hysteresis so a
+      // fingertip resting on the rim doesn't ripple over and over.
+      let edge = Infinity;
+      for (const l of this.lobes) if (l.heldBy < 0) edge = Math.min(edge, Math.hypot(l.pos.x - p.x, l.pos.y - p.y) - l.radius);
+      if (!this.pokeIn[i] && edge < -0.02) {
+        this.pokeIn[i] = true;
+        if (this.time >= this.pokeReadyAt[i]!) {
+          this.pokeReadyAt[i] = this.time + 0.3;
+          const strength = Math.min(1, Math.max(0.4, 0.4 + speed / 8)) * Math.min(1, p.w + 0.2);
+          this.events.push({ type: 'poke', pos: new Vector3(p.x, p.y, this.center.z + 0.6), strength });
+        }
+      } else if (this.pokeIn[i] && edge > 0.12) this.pokeIn[i] = false;
+    });
   }
 
   private attract(l: Lobe, s: InteractionState, force: Vector3, gain: number): void {

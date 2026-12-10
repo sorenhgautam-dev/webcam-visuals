@@ -8,12 +8,13 @@ import { handPoseLabel } from '../input/handPose';
 import { HandTracker, type HandEvent, type HandState } from '../input/hands';
 import { PointerInput, type PointerSignal } from '../input/pointer';
 import { TwoHandTracker, type TwoHandEvent } from '../input/twoHands';
-import { InteractionEngine } from '../interaction/InteractionEngine';
+import { GRAB_SLOTS, InteractionEngine } from '../interaction/InteractionEngine';
 import { Stage, QUALITY } from '../rendering/Stage';
 import { BodySim, LOBE_COUNT } from '../simulation/BodySim';
 import { Calibration } from '../ui/Calibration';
 import { DebugPanel, type DebugSection } from '../ui/DebugPanel';
 import { fmt, h } from '../ui/dom';
+import { HandCursor } from '../ui/HandCursor';
 import { Hud, type HudModel } from '../ui/Hud';
 import { Intro } from '../ui/Intro';
 import { TrackingView, type Meter, type RowState, type TrackingGroup, type TrackingRow } from '../ui/TrackingView';
@@ -49,6 +50,7 @@ export class App {
   private readonly intro: Intro;
   private readonly hud: Hud;
   private readonly debug = new DebugPanel();
+  private readonly cursor = new HandCursor();
   private readonly calibration = new Calibration();
   private readonly tracking: TrackingView;
   private handCal: HandCalibrator | null = null;
@@ -114,7 +116,7 @@ export class App {
       toggleBody: () => this.toggleBody(),
     });
     this.hud.el.hidden = true;
-    root.append(this.canvas, this.ui);
+    root.append(this.canvas, this.cursor.el, this.ui);
     this.ui.append(this.debug.marker, this.hud.el, this.debug.el, this.tracking.el, this.calibration.el, this.intro.el);
   }
 
@@ -397,6 +399,22 @@ export class App {
     }
   }
 
+  /** Your hands on screen, as the tracking sees them (see HandCursor). */
+  private drawCursor(cameraLive: boolean, dt: number): void {
+    if (!cameraLive || this.uiHidden || this.tracking.visible) {
+      this.cursor.clear();
+      return;
+    }
+    const e = this.engine;
+    const hands = (['left', 'right'] as const).map((side) => ({
+      state: this.hands[side].state,
+      grab: e.state.grabs[GRAB_SLOTS[side]]!,
+      petCharge: e.petCharge[side],
+      petting: e.pettingSide === side,
+    }));
+    this.cursor.draw(hands, this.stage.camera, this.hands.tuning.pinchEnter, this.hands.tuning.pinchExit, e.state.time, dt);
+  }
+
   /** Dev only: one line of real numbers every 5 s, for diagnosing a live session from the terminal. */
   private logPerf(): void {
     const v = this.vision.stats;
@@ -513,6 +531,7 @@ export class App {
       this.stage.update(dt, this.engine.state, this.body, this.engine.materials);
       this.stage.render();
     }
+    this.drawCursor(cameraLive, dt);
 
     this.audio.handle(this.engine.events);
     this.audio.update(this.engine.state);

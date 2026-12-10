@@ -22,11 +22,13 @@ export interface HandSpec {
   foreshorten?: number;
   /** Override the thumb-index ratio in the world landmarks only (image keeps `pinch`). */
   worldPinch?: number;
+  /** Pointing: the index finger stays extended, the other fingers curl. */
+  point?: boolean;
 }
 
 /** A synthetic, upright, open hand. Image aspect is taken as 1. */
 export function makeHand(spec: HandSpec = {}): RawHand {
-  const { cx = 0.5, cy = 0.5, size = 0.12, pinch = 0.8, label = 'Right', score = 0.95, fist = false, world = true, foreshorten = 0, worldPinch } = spec;
+  const { cx = 0.5, cy = 0.5, size = 0.12, pinch = 0.8, label = 'Right', score = 0.95, fist = false, world = true, foreshorten = 0, worldPinch, point = false } = spec;
   const L = new Float32Array(HAND_LANDMARK_COUNT * 3);
   const set = (i: number, x: number, y: number): void => {
     L[i * 3] = x;
@@ -40,10 +42,11 @@ export function makeHand(spec: HandSpec = {}): RawHand {
   set(HAND.INDEX_MCP, cx - 0.3 * size, cy);
   set(HAND.RING_MCP, cx + 0.15 * size, cy);
   set(HAND.PINKY_MCP, cx + 0.3 * size, cy);
-  const tipY = fist ? cy - 0.1 * size : cy - 1.2 * size;
+  const curled = fist || point;
+  const tipY = curled ? cy - 0.1 * size : cy - 1.2 * size;
   for (const tip of [HAND.INDEX_TIP, HAND.MIDDLE_TIP, HAND.RING_TIP, HAND.PINKY_TIP]) set(tip, cx, tipY);
   // Thumb tip sits `pinch * size` to the left of the index tip.
-  const indexY = fist ? cy - 0.1 * size : cy - 0.6 * size;
+  const indexY = fist ? cy - 0.1 * size : point ? cy - 1.1 * size : cy - 0.6 * size;
   set(HAND.INDEX_TIP, cx - 0.2 * size, indexY);
   set(HAND.THUMB_TIP, cx - 0.2 * size - pinch * size, indexY);
   // World landmarks: the same shape in metres around the hand centre (wrist to

@@ -1,12 +1,15 @@
 import { Vector2, Vector3 } from 'three';
 import { config } from '../app/config';
 import { clamp, screenToWorld, wrapAngle, type ViewExtent } from '../interaction/coords';
-import { applyReach, openness, pinchRatio, type HandCalibration, type ReachBox } from './handCalibration';
+import { applyReach, indexReach, openness, pinchRatio, type HandCalibration, type ReachBox } from './handCalibration';
 import { HAND, HAND_LANDMARK_COUNT } from '../vision/landmarks';
 import type { RawHand } from '../vision/types';
 import { OneEuroFilter } from './OneEuroFilter';
 
 export type Side = 'left' | 'right';
+
+/** Landmark ids of the five fingertips, thumb first. */
+const TIP_IDS = [HAND.THUMB_TIP, HAND.INDEX_TIP, HAND.MIDDLE_TIP, HAND.RING_TIP, HAND.PINKY_TIP] as const;
 
 export type HandEvent =
   | { type: 'pinch-start'; side: Side; fast: boolean; strength: number }
@@ -45,6 +48,10 @@ export interface HandState {
   rollVelocity: number;
   /** 0 = fist, 1 = open palm. */
   openness: number;
+  /** Index fingertip to wrist in hand sizes: about 0.7 curled into a fist, 1.4-2.0 otherwise. */
+  indexReach: number;
+  /** Fingertips (thumb, index, middle, ring, pinky) in world space, mapped like the palm and predicted with it. */
+  tips: Vector3[];
   lastSeen: number;
   /** 21 mirrored (u, v) pairs, for the debug overlay. */
   screenLandmarks: Float32Array;
@@ -82,6 +89,8 @@ function createState(side: Side): HandState {
     roll: 0,
     rollVelocity: 0,
     openness: 1,
+    indexReach: 2,
+    tips: Array.from({ length: 5 }, () => new Vector3()),
     lastSeen: -Infinity,
     screenLandmarks: new Float32Array(HAND_LANDMARK_COUNT * 2),
   };
@@ -108,6 +117,7 @@ export class HandSlot {
   /** Filtered positions from the last result, before prediction. */
   private readonly baseWorld = new Vector3();
   private readonly basePinch = new Vector3();
+  private readonly baseTips = Array.from({ length: 5 }, () => new Vector3());
   private readonly prevBase = new Vector3();
   /** Motion used for prediction, world units per second (x, y). */
   private readonly motion = new Vector2();
@@ -186,12 +196,21 @@ export class HandSlot {
     const pinchRaw = pinchRatio(L, aspect, raw.world);
     s.pinch = this.fPinch.filter(pinchRaw, tSec);
     s.pinchVelocity = this.fPinch.velocity;
-    const mid = applyReach(
+    // Fingertips and the pinch point ride on the filtered palm: their offset
+    // from the palm comes from this frame, so they don't jitter against it.
+    const onPalm = (u: number, v: number, out: Vector3): Vector3 => {
+      const m = applyReach(u, v, reach);
+      return screenToWorld(s.u + m.u - mapped.u, s.v + m.v - mapped.v, z, view, out);
+    };
+    onPalm(
       1 - ((L[HAND.THUMB_TIP * 3] ?? 0) + (L[HAND.INDEX_TIP * 3] ?? 0)) / 2,
       ((L[HAND.THUMB_TIP * 3 + 1] ?? 0) + (L[HAND.INDEX_TIP * 3 + 1] ?? 0)) / 2,
-      reach,
+      s.pinchWorld,
     );
-    screenToWorld(mid.u, mid.v, z, view, s.pinchWorld);
+    TIP_IDS.forEach((id, k) => {
+      onPalm(1 - (L[id * 3] ?? 0), L[id * 3 + 1] ?? 0, this.baseTips[k]!);
+      s.tips[k]!.copy(this.baseTips[k]!);
+    });
 
     // Prediction base: the filtered positions, and how fast they are moving.
     this.baseWorld.copy(s.world);
@@ -212,6 +231,7 @@ export class HandSlot {
     s.rollVelocity = this.fRoll.velocity;
 
     s.openness = openness(L, aspect, raw.world);
+    s.indexReach = indexReach(L, aspect, raw.world);
 
     this.peakConfidence = clamp(raw.score, 0, 1);
     this.updateConfidence(t);
@@ -231,6 +251,7 @@ export class HandSlot {
     const dy = this.motion.y * lead;
     s.world.set(this.baseWorld.x + dx, this.baseWorld.y + dy, this.baseWorld.z);
     s.pinchWorld.set(this.basePinch.x + dx, this.basePinch.y + dy, this.basePinch.z);
+    this.baseTips.forEach((b, k) => s.tips[k]!.set(b.x + dx, b.y + dy, b.z));
   }
 
   /** Call when this hand was absent from a packet, and every render frame. */
@@ -262,11 +283,14 @@ export class HandSlot {
 
   private detectEvents(t: number, out: HandEvent[]): void {
     const s = this.state;
-    if (!s.pinching && s.pinch < this.tuning.pinchEnter) {
+    // Thumb on a curled index is a fist, not a pinch: it never starts one, and
+    // curling in while pinching lets go.
+    const curled = s.indexReach < cfg.curledIndexReach;
+    if (!s.pinching && s.pinch < this.tuning.pinchEnter && !curled) {
       s.pinching = true;
       const fast = s.pinchVelocity < cfg.fastPinchVelocity;
       out.push({ type: 'pinch-start', side: s.side, fast, strength: clamp(-s.pinchVelocity / 4, 0.2, 1) });
-    } else if (s.pinching && s.pinch > this.tuning.pinchExit) {
+    } else if (s.pinching && (s.pinch > this.tuning.pinchExit || curled)) {
       s.pinching = false;
       out.push({ type: 'pinch-end', side: s.side });
     }
@@ -277,7 +301,7 @@ export class HandSlot {
     // Fist: an open hand that closes quickly. Never fires for a hand that was
     // already closed, so resting a fist in view does nothing.
     if (s.openness > cfg.fistFromOpenness) this.lastOpenAt = t;
-    if (s.openness < cfg.fistOpenness && t - this.lastOpenAt < cfg.fistWindowMs && t >= this.fistReadyAt) {
+    if (s.openness < cfg.fistOpenness && curled && t - this.lastOpenAt < cfg.fistWindowMs && t >= this.fistReadyAt) {
       out.push({ type: 'fist', side: s.side, strength: clamp(1.2 - (t - this.lastOpenAt) / cfg.fistWindowMs, 0.4, 1) });
       this.fistReadyAt = t + cfg.fistCooldownMs;
       this.lastOpenAt = Number.NEGATIVE_INFINITY;

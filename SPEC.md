@@ -30,6 +30,8 @@ to you, not a filter on your video.
 | C1 | Camera start, with clear states for denied, no device, in use, disconnected; full release on stop | Yes | Unit tests with mocked devices; Brave: fake camera reached `active` at 640×480, 20 fps; after `V` every track was stopped |
 | V1 | Hand and face landmarking in a worker pool (two hand workers on alternate frames, one face and pose worker), latest-frame policy, real timing stats | Yes | Brave, drawn synthetic hands and face, organism rendering at 60 fps: hands 30–33 results/s from a 30 fps camera (39–44 from 60 fps), inference 44–46 ms, about 51 ms from capture to result, face 30 results/s at 18 ms (CPU delegate; before: 8–11 hand results/s at 67–219 ms). Hand movement reaches the organism's hand position 106–110 ms after the camera frame (206–218 ms before) |
 | T1 | Hand attraction, pinch grab and stretch, fast-pinch impulse, push, flick, wrist roll; 3D pinch and openness; prediction between results | Yes | Unit tests for pinch hysteresis, loss handling, mapping, a turned hand (no false fist or pinch), prediction, and speeds that read true at 15, 30 and 40 results/s with ordinary moves never firing flick or push. Brave, moving synthetic hand: 0 flicks in 10 s with one or two hand workers (3–6 with two before). Not yet with a real hand |
+| T9 | Pinch and fist on real hand shapes: pinch 0.50 / 0.70, a curled index blocks pinches and is required for a fist | Yes | Unit tests (a 0.45 pinch registers, a fist with the thumb on the index is never a pinch, curling in mid-pinch lets go, pointing is not a fist). Brave, real MediaPipe on emoji hands: pinching hand and OK sign pinch, fist bursts and does not pinch, pointing does nothing. Not yet with a real hand |
+| T10 | Play: hand cursor, fingertip poke with a surface dimple, magnet pull from a distance, pet mode | Yes | Unit tests through the full hand-to-body loop (reach toward a far pinch without tearing, tear on pulling away, on-body pinch still relative; pet calls the body over and it follows, a moving hand never pets, a fist ends it and bursts; a fingertip sliding in pokes, a pinching hand doesn't). Brave, real MediaPipe on emoji hands: far pinch reached 0.9 and tore on pulling away, pet charged, then the body came over and followed the palm across the screen, a sweep poked 5–6 times; screenshots of each. Not yet with a real hand |
 | T2 | Two-hand expansion, compression, twist, shear, clap, burst | Yes | Unit tests (clap fires on the frame the hands meet). Not yet with real hands |
 | T3 | Expressions: jaw drives an energy pulse, brows drive intensity | Yes | Not yet with a real face |
 | T4 | Blinks: single, double, long, wink; noise and hysteresis rejected | Yes | Unit tests. Not yet with a real face |
@@ -53,10 +55,12 @@ to you, not a filter on your video.
    should all go positive. Flip the matching entry in `HEAD_SIGNS` (`src/input/face.ts`) if not.
 3. **Blink sides.** Wink your left eye: in the tracking view your left eye's outline must turn red and
    "Left eye closed" must rise.
-4. **Thresholds.** Pinch, clap and blink thresholds in `src/app/config.ts` are first guesses; flick, push and
-   fast-pinch speeds were set by simulating ordinary and deliberate moves, not by a person.
-   So are the tear distance and the fist thresholds (`config.body`, `config.hands.fist*`): check that a normal
-   pinch never registers as a fist, and that stretching doesn't tear too early or too late.
+4. **Thresholds.** Pinch and fist thresholds come from real MediaPipe readings of emoji hands, not a person;
+   clap and blink thresholds are first guesses; flick, push and fast-pinch speeds were set by simulating
+   ordinary and deliberate moves. Check that a normal pinch catches (the cursor's thumb-index line turns into a
+   dot), a relaxed hand doesn't pinch, a fist never pinches, and stretching doesn't tear too early or too late.
+   Pet mode (`config.play`): a hand resting in view for about a second calls the body over; check that this
+   feels intended rather than in the way.
 5. **Gaze.** Calibrate, then check the debug gaze marker follows your eyes within roughly a tenth of the screen.
 
 ## Acceptance criteria

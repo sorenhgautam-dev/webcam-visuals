@@ -1,4 +1,4 @@
-import { Vector2, Vector3 } from 'three';
+import { Vector2, Vector3, Vector4 } from 'three';
 import type { BodyEvent } from '../simulation/BodySim';
 import { config } from '../app/config';
 import type { FaceEvent, FaceState } from '../input/face';
@@ -19,6 +19,8 @@ export const ATTRACTOR_COUNT = 4;
 export const GRAB_COUNT = 3;
 export const SHOCKWAVE_COUNT = 4;
 export const SPLAT_COUNT = 4;
+/** Fingertips that can poke the surface: left hand 0-4, right hand 5-9, thumb first. */
+export const POKER_COUNT = 10;
 
 export interface Attractor {
   pos: Vector3;
@@ -38,6 +40,12 @@ export interface Grab {
   handStart: Vector3;
   /** Where the hand (or pointer) is now, in world space. */
   hand: Vector3;
+  /**
+   * Target minus hand. Starts as anchor minus the starting hand position (the
+   * grab moves with the hand's travel) and shrinks to zero once the hand is off
+   * the body, so the grabbed surface is drawn out to the fingers themselves.
+   */
+  offset: Vector3;
   strength: number;
   /** Increments on each new grab so the simulation can recompute weights. */
   id: number;
@@ -82,7 +90,9 @@ export type EngineEvent =
   | { type: 'jaw-pulse'; strength: number }
   | { type: 'tear'; pan: number }
   | { type: 'merge'; pan: number }
-  | { type: 'blob-burst'; strength: number };
+  | { type: 'blob-burst'; strength: number }
+  | { type: 'poke'; strength: number; pan: number }
+  | { type: 'pet'; on: boolean; pan: number };
 
 export interface InteractionState {
   /** Engine time in seconds. */
@@ -124,6 +134,13 @@ export interface InteractionState {
   gazeTone: number;
   /** Wrist roll rate, for audio resonance movement. */
   rollRate: number;
+  /** Fingertips as (x, y, z, weight); weight 0 = not poking. See POKER_COUNT. */
+  pokers: Vector4[];
+  /** The body's center, written back by the body simulation each step. */
+  bodyCenter: Vector3;
+  /** 0..1: an open hand held still has called the body over, and it follows petPos. */
+  pet: number;
+  petPos: Vector3;
 }
 
 export interface EngineInputs {
@@ -160,6 +177,12 @@ export class InteractionEngine {
   private lastMergeWaveAt = Number.NEGATIVE_INFINITY;
   private reconstructAt = Infinity;
   private singleTwist = 0;
+  private lastPokeWaveAt = Number.NEGATIVE_INFINITY;
+  /** Engine time each hand became calm and open (pet mode), or -1. */
+  private readonly calmSince: Record<Side, number> = { left: -1, right: -1 };
+  private petting: Side | null = null;
+  /** Per hand, 0..1 progress toward pet mode while it is held open and still (for the hand cursor). */
+  readonly petCharge: Record<Side, number> = { left: 0, right: 0 };
   private pointerPrev = { u: 0.5, v: 0.5, t: 0 };
   private readonly tmp = v3();
   private readonly tmp2 = v3();
@@ -168,7 +191,7 @@ export class InteractionEngine {
     this.state = {
       time: 0,
       attractors: Array.from({ length: ATTRACTOR_COUNT }, () => ({ pos: v3(), strength: 0, radius: 1.6, swirl: 0 })),
-      grabs: Array.from({ length: GRAB_COUNT }, () => ({ active: false, anchor: v3(), target: v3(), handStart: v3(), hand: v3(), strength: 0, id: 0 })),
+      grabs: Array.from({ length: GRAB_COUNT }, () => ({ active: false, anchor: v3(), target: v3(), handStart: v3(), hand: v3(), offset: v3(), strength: 0, id: 0 })),
       shockwaves: Array.from({ length: SHOCKWAVE_COUNT }, () => ({ origin: v3(), start: -100, amplitude: 0 })),
       splats: Array.from({ length: SPLAT_COUNT }, () => ({ u: 0, v: 0, radius: 0.004, fx: 0, fy: 0, radial: 0 })),
       splatCount: 0,
@@ -193,6 +216,10 @@ export class InteractionEngine {
       handActivity: 0,
       gazeTone: 0,
       rollRate: 0,
+      pokers: Array.from({ length: POKER_COUNT }, () => new Vector4(0, 0, 0, 0)),
+      bodyCenter: v3(),
+      pet: 0,
+      petPos: v3(),
     };
   }
 
@@ -338,16 +365,30 @@ export class InteractionEngine {
       const g = s.grabs[GRAB_SLOTS[hand.side]]!;
       const conf = hand.confidence;
       if (conf > 0) {
-        a.pos.copy(hand.world);
-        a.radius = 1.7;
+        a.pos.copy(hand.pinching ? hand.pinchWorld : hand.world);
         a.swirl = clamp(hand.rollVelocity * 0.12, -1, 1);
       }
-      a.strength = approach(a.strength, conf * (hand.pinching ? 0.25 : 1), 10, dt);
+      const petting = this.petting === hand.side ? s.pet : 0;
+      // Holding from off the body (magnet pull), the pull reaches for the
+      // fingers: tendrils stream out and the body leans over. Holding on the
+      // body, it stays weak so the grab alone shapes the stretch.
+      const magnet = g.active && Math.hypot(hand.pinchWorld.x - s.bodyCenter.x, hand.pinchWorld.y - s.bodyCenter.y) > R;
+      a.radius = 1.7 + 0.6 * petting + (magnet ? 0.6 : 0);
+      a.strength = approach(a.strength, conf * (hand.pinching ? (magnet ? 1.1 : 0.25) : 1 + 0.5 * petting), 10, dt);
       if (g.active) {
-        g.hand.copy(hand.pinchWorld);
-        g.target.copy(hand.pinchWorld).sub(g.handStart).multiplyScalar(1.3).add(g.anchor);
+        this.steerGrab(g, hand.pinchWorld, dt);
         g.strength = conf;
       }
+      // Fingertips poke the surface, unless this hand is holding something or
+      // the body is riding on it.
+      const base = hand.side === 'left' ? 0 : 5;
+      const poking = hand.present && conf > 0.3 && !hand.pinching && !g.active && this.petting !== hand.side;
+      hand.tips.forEach((tip, k) => {
+        const p = s.pokers[base + k]!;
+        if (poking) p.set(tip.x, tip.y, tip.z, conf * (k === 1 ? 1 : 0.6));
+        else p.w = 0;
+      });
+      this.updatePet(hand, dt);
       if (hand.present && conf > 0.2) {
         activity = Math.max(activity, clamp(hand.speed / 4, 0, 1) * conf);
         rollRate += hand.rollVelocity * conf;
@@ -357,6 +398,7 @@ export class InteractionEngine {
         this.addSplat(hand.world.x, hand.world.y, hand.velocity.x * f, hand.velocity.y * f, 0, 0.0045);
       }
     }
+    s.pet = approach(s.pet, this.petting ? 1 : 0, this.petting ? 2.5 : 1.8, dt);
     s.handActivity = approach(s.handActivity, activity, 8, dt);
     s.rollRate = approach(s.rollRate, rollRate, 6, dt);
     // A single rotating wrist leaves a little twist behind that relaxes slowly.
@@ -376,8 +418,7 @@ export class InteractionEngine {
     if (g.active) {
       if (!on) this.endGrab(GRAB_SLOTS.pointer, 'pointer');
       else {
-        g.hand.copy(a.pos);
-        g.target.copy(a.pos).sub(g.handStart).multiplyScalar(1.3).add(g.anchor);
+        this.steerGrab(g, a.pos, dt);
         g.strength = 1;
       }
     }
@@ -497,6 +538,15 @@ export class InteractionEngine {
         this.addSplat(e.pos.x, e.pos.y, 0, 0, 1.8, 0.008);
         this.state.burst = Math.max(this.state.burst, 0.2);
         this.events.push({ type: 'tear', pan });
+      } else if (e.type === 'poke') {
+        // A ripple where the finger went in. Rate-limited: every live ripple
+        // costs every pixel, and a hand can poke with five fingers at once.
+        if (this.state.time - this.lastPokeWaveAt > config.play.pokeRippleGap) {
+          this.lastPokeWaveAt = this.state.time;
+          this.addShockwave(e.pos, 0.3 * e.strength);
+        }
+        this.addSplat(e.pos.x, e.pos.y, 0, 0, 0.9 * e.strength, 0.006);
+        this.events.push({ type: 'poke', strength: e.strength, pan });
       } else {
         // One ripple per merge would fill every shockwave slot while a burst
         // reassembles, and each active ripple costs every pixel on every
@@ -521,9 +571,16 @@ export class InteractionEngine {
     this.events.push({ type: 'mood', value: this.moodTarget });
   }
 
+  /** The hand the body is following in pet mode, if any. */
+  get pettingSide(): Side | null {
+    return this.petting;
+  }
+
   reset(): void {
     const s = this.state;
     for (const g of s.grabs) g.active = false;
+    this.petting = null;
+    s.pet = 0;
     for (const w of s.shockwaves) w.amplitude = 0;
     s.expansion = 0;
     s.twist = 0;
@@ -545,7 +602,64 @@ export class InteractionEngine {
     g.hand.copy(handPos);
     this.surfacePoint(handPos, g.anchor);
     g.target.copy(g.anchor);
+    g.offset.copy(g.anchor).sub(handPos);
     g.strength = 1;
+  }
+
+  /**
+   * Follow the hand with a grab. Over the body it moves with the hand's
+   * travel; once the hand is off the body the offset melts away, so the
+   * surface stretches out toward the fingers. How far it reaches is capped
+   * short of a tear, plus however far the hand has pulled away from the body
+   * since the pinch: a pinch from across the screen draws a stream out, and
+   * pulling back is what rips the droplet off.
+   */
+  private steerGrab(g: Grab, handPos: Vector3, dt: number): void {
+    const P = config.play;
+    const c = this.state.bodyCenter;
+    g.hand.copy(handPos);
+    const r = Math.hypot(handPos.x - c.x, handPos.y - c.y);
+    if (r > R) {
+      const k = Math.exp(-P.magnetRate * dt);
+      g.offset.x *= k;
+      g.offset.y *= k;
+    }
+    const pulled = Math.max(0, r - Math.hypot(g.handStart.x - c.x, g.handStart.y - c.y));
+    const cap = P.magnetReach * config.body.tearDistance + 1.5 * pulled;
+    const d = this.tmp.copy(handPos).add(g.offset).sub(g.anchor);
+    if (d.length() > cap) d.setLength(cap);
+    g.target.copy(g.anchor).add(d);
+  }
+
+  /**
+   * Pet mode: an open hand held still calls the body over, and it follows the
+   * palm until the hand closes, pinches, leaves, or flicks it away.
+   */
+  private updatePet(hand: HandState, dt: number): void {
+    const P = config.play;
+    const s = this.state;
+    const side = hand.side;
+    const calm = hand.present && hand.confidence > 0.5 && hand.openness > P.petOpenness && !hand.pinching && hand.speed < P.petStillSpeed;
+    if (!calm) this.calmSince[side] = -1;
+    else if (this.calmSince[side] < 0) this.calmSince[side] = s.time;
+    const pan = clamp(hand.world.x / Math.max(s.bounds.x, 1), -1, 1);
+    this.petCharge[side] = calm && this.petting === null ? clamp((s.time - this.calmSince[side]) / P.petHoldSeconds, 0, 1) : 0;
+    if (this.petting === null && calm && s.time - this.calmSince[side] >= P.petHoldSeconds) {
+      this.petting = side;
+      this.events.push({ type: 'pet', on: true, pan });
+    }
+    if (this.petting !== side) return;
+    const keep = hand.present && hand.confidence > 0.3 && hand.openness > 0.4 && !hand.pinching && hand.speed < P.petLetGoSpeed;
+    if (!keep) {
+      this.petting = null;
+      this.calmSince[side] = -1;
+      // A flick throws it off the hand.
+      if (hand.speed >= P.petLetGoSpeed) this.addImpulse(s.bodyCenter, this.tmp.copy(hand.velocity).setZ(0).normalize(), 1.6, 2.5);
+      this.events.push({ type: 'pet', on: false, pan });
+      return;
+    }
+    s.petPos.x = approach(s.petPos.x, hand.world.x, 10, dt);
+    s.petPos.y = approach(s.petPos.y, hand.world.y, 10, dt);
   }
 
   private endGrab(slot: number, side: Side | 'pointer'): void {
@@ -557,9 +671,10 @@ export class InteractionEngine {
 
   /** Approximate point on the organism's surface facing p. */
   private surfacePoint(p: Vector3, out: Vector3): Vector3 {
-    out.copy(p);
+    const c = this.state.bodyCenter;
+    out.copy(p).sub(c);
     if (out.lengthSq() < 1e-6) out.set(0, 0, 1);
-    return out.normalize().multiplyScalar(R * 0.95);
+    return out.normalize().multiplyScalar(R * 0.95).add(c);
   }
 
   private blinkOrigin(inp: EngineInputs): Vector3 {

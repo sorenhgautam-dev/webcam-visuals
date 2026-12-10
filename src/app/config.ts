@@ -10,10 +10,22 @@ export const config = {
      * your setup, set this to false.
      */
     swapLabels: true,
-    /** Pinch distance (thumb tip to index tip, divided by hand size) that starts a pinch. */
-    pinchEnter: 0.3,
+    /**
+     * Pinch distance (thumb tip to index tip, divided by hand size, in 3D) that
+     * starts a pinch. MediaPipe reads a real pinch at 0.35-0.49 and an open
+     * hand near 1.0, so 0.3 missed most pinches. Hand calibration (K)
+     * replaces this with your own measured range.
+     */
+    pinchEnter: 0.5,
     /** Pinch distance that ends it. The gap between the two is the hysteresis band. */
-    pinchExit: 0.45,
+    pinchExit: 0.7,
+    /**
+     * Index fingertip to wrist, in hand sizes. A fist curls it to about 0.7; a
+     * pinch or an open hand keeps it at 1.4-2.0. Below this, thumb on index is
+     * a fist (no pinch starts, and a pinch in progress lets go) and the hand
+     * can count as a fist; above it, pointing never fires the fist burst.
+     */
+    curledIndexReach: 1.15,
     /**
      * Closing speed (normalized distance per second, negative = closing) that
      * marks a fast pinch. A pinch closed over half a second peaks near -2.3, a
@@ -51,11 +63,11 @@ export const config = {
     /** Time constant for the motion estimate used to predict, seconds. */
     predictSmoothing: 0.05,
     /** Fist burst: the hand must close from open (above this openness, 0 fist .. 1 open)… */
-    fistFromOpenness: 0.6,
-    /** …to a fist (below this)… */
-    fistOpenness: 0.2,
+    fistFromOpenness: 0.55,
+    /** …to a fist (below this, with the index curled in)… */
+    fistOpenness: 0.25,
     /** …within this many ms. A hand that was never open, or closes slowly, does nothing. */
-    fistWindowMs: 700,
+    fistWindowMs: 900,
     fistCooldownMs: 1200,
   },
   body: {
@@ -71,6 +83,35 @@ export const config = {
     mergeDistance: 0.45,
     /** Outward speed of droplets in a fist burst, world units per second. */
     burstSpeed: 6,
+  },
+  play: {
+    /**
+     * Magnet pull: once a pinching hand is off the body, the grab's offset
+     * melts at this rate (1/s), so the grabbed surface stretches out to the
+     * fingers. Far enough away, the pull passes tearDistance and a droplet
+     * snaps into the hand.
+     */
+    magnetRate: 3.5,
+    /**
+     * Pinched from a distance, the surface reaches out this fraction of
+     * tearDistance toward the fingers, and no further until the hand pulls
+     * away from the body (1.5 units of reach per unit pulled).
+     */
+    magnetReach: 0.75,
+    /** Pet mode: an open hand (openness above this)… */
+    petOpenness: 0.65,
+    /** …moving slower than this (world units per second)… */
+    petStillSpeed: 2.5,
+    /** …for this long calls the body over to follow the palm. */
+    petHoldSeconds: 0.9,
+    /** Moving faster than this while petting throws it off the hand. */
+    petLetGoSpeed: 9,
+    /** Fingertip reach beyond a lobe's radius where poking starts pushing it, world units. */
+    pokeRadius: 0.18,
+    /** Push strength of a poking fingertip. */
+    pokeForce: 60,
+    /** At most one poke ripple per this many seconds. */
+    pokeRippleGap: 0.15,
   },
   twoHands: {
     /** World-space hand distance treated as neutral (no expansion or compression). */
